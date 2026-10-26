@@ -1626,7 +1626,8 @@ class Game {
           ok = !roots.some(p => p[0] === rr && p[1] === cc)
             || !!this.terrain[rr][cc];
         } else if (o.key === 'train') {
-          ok = true;                      // 车体: 下方红标兜底(缺陆基的底列)
+          // 车不平衡(未叠树): 陆格白, 海格红(缺陆基处一目了然)
+          ok = !!this.terrain[rr][cc];
         } else {
           // 动物: 支撑格(车/树)或地形格; 同层冲突格标红(与 canPlace 同源)
           const k = rr + ',' + cc;
@@ -1636,8 +1637,6 @@ class Game {
               : !this.terrain[rr][cc]);
           ok = supported && !(bad && bad.has(k));
         }
-        if (o.key === 'train' && inB && !valid && rr === maxR
-            && !balanceOk && !okCol(cc)) ok = false;   // 缺陆地基的底列
         if (inB) {
           ctx.fillStyle = ok ? '#fff' : '#f66';
           ctx.fillRect(cc * CELL, rr * CELL, CELL, CELL);
