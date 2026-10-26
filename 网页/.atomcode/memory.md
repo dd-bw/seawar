@@ -1,1 +1,0 @@
-- 联机海战项目工作目录已迁移：今后所有改动在 D:\seawar\网页 进行（旧目录 C:\Users\dengx\Downloads\联机海战\网页 不再使用）；edgeone 部署版在 D:\seawar\edgeone（如用户提及）。 <!-- atomcode-memory:v1 {"id":"m-d3e48251-ed83-4993-b199-6f020d891bd4","created_at":"2026-10-26T12:12:52.961Z","updated_at":"2026-10-26T12:12:52.962Z","topic":"工作目录","status":"active","pinned":false} -->
