@@ -321,72 +321,89 @@ function _trainBalanced(cells, terrain) {
 }
 
 /* ---- 权威引擎: 与客户端 game.js 同规则的判定(只读) ---- */
+/* ===== 分层模型(与客户端 game.js 同规则, 单一真源) =====
+ * 树: 占上下两层, 仅树根须在陆。
+ * 车: 与树有交集 -> 上层(不管平衡); 否则须平衡 -> 下层; 都不满足 -> 不合法。
+ * 猴子: 与树或上层车有交集 -> 上层; 否则全陆 或 与下层车有交集 -> 下层; 否则不合法。
+ * 海物: 与上层车有交集 -> 上层; 否则全海 或 与下层车有交集 -> 下层; 否则不合法。
+ * 同层动物互不重叠(树/车不算动物, 可跨层支撑); 不同层可共格; 苍蝇不参与。 */
+function computeLayersOf(objs, terrain) {
+  const placed = (objs || []).filter(x => x && x.placed);
+  const tree = placed.find(x => x.key === 'tree');
+  const treeSet = tree ? new Set(tree.cells().map(p => p.join(','))) : null;
+  const train = placed.find(x => x.key === 'train');
+  let trainLayer = null, trainSet = null;
+  if (train) {
+    trainSet = new Set(train.cells().map(p => p.join(',')));
+    if (treeSet && train.cells().some(p => treeSet.has(p.join(','))))
+      trainLayer = 'upper';                       // 叠树车: 上层, 不管平衡
+    else if (_trainBalanced(train.cells(), terrain)) trainLayer = 'lower';
+    else return null;                             // 悬空车: 不合法
+  }
+  const layers = new Map();
+  for (const o of placed) {
+    if (o.key === 'tree') { layers.set(o, 'both'); continue; }
+    if (o.key === 'train') { layers.set(o, trainLayer); continue; }
+    const cells = o.cells();
+    const hitTree = !!treeSet && cells.some(p => treeSet.has(p.join(',')));
+    const hitUpTrain = trainLayer === 'upper'
+      && cells.some(p => trainSet.has(p.join(',')));
+    if (o.key === 'monkey' ? (hitTree || hitUpTrain) : hitUpTrain) {
+      layers.set(o, 'upper'); continue;
+    }
+    const pure = cells.every(([rr, cc]) =>
+      o.key === 'monkey' ? !!terrain[rr][cc] : !terrain[rr][cc]);
+    const hitLoTrain = trainLayer === 'lower'
+      && cells.some(p => trainSet.has(p.join(',')));
+    if (pure || hitLoTrain) layers.set(o, 'lower');
+    else return null;                             // 悬空动物: 不合法
+  }
+  return layers;
+}
+/* 同层动物重叠: 返回冲突格集合(只查动物) */
+function layerConflictCellsOf(objs, layers) {
+  const bad = new Set();
+  const byLayer = { lower: [], upper: [] };
+  for (const o of (objs || [])) {
+    if (!o || !o.placed || o.key === 'tree' || o.key === 'train') continue;
+    const l = layers && layers.get(o);
+    if (l === 'lower' || l === 'upper') byLayer[l].push(o);
+  }
+  for (const l of ['lower', 'upper']) {
+    const arr = byLayer[l];
+    for (let i = 0; i < arr.length; i++)
+      for (let j = i + 1; j < arr.length; j++)
+        for (const p of arr[i].cells())
+          if (arr[j].cells().some(q => q[0] === p[0] && q[1] === p[1]))
+            bad.add(p.join(','));
+  }
+  return bad;
+}
+/* 兼容封装: 单物体层查询(躲避/共用格穿透用) */
 function objLayerOf(objs, o, terrain) {
-  const trainRec = objs.find(x => x !== o && x.placed && x.key === 'train');
-  const trainCells = trainRec
-    ? new Set(trainRec.cells().map(p => p.join(','))) : null;
-  const treeRec = objs.find(x => x !== o && x.placed && x.key === 'tree');
-  const treeSet = treeRec
-    ? new Set(treeRec.cells().map(p => p.join(','))) : null;
-  const trainUpper = !!(trainRec && treeSet
-    && trainRec.cells().some(p => treeSet.has(p.join(','))));
-  const sea = o.key !== 'monkey';
-  const trainHit = !!trainCells
-    && o.cells().some(p => trainCells.has(p.join(',')));
-  // 下层 = 与车有交集(车提供支撑, 不论车是否叠树) 或 地形逐格合法; 否则上层
-  const lowerOk = trainHit
-    || o.cells().every(([rr, cc]) =>
-      sea ? !terrain[rr][cc] : !!terrain[rr][cc]);
-  return lowerOk ? 'lower' : 'upper';
+  const layers = computeLayersOf(objs, terrain);
+  const l = layers && layers.get(o);
+  return l === 'upper' ? 'upper' : 'lower';
 }
 function canPlaceAt(objs, o, r, c, terrain) {
   const cells = o.cellsAt(r, c);
   if (cells.some(([rr, cc]) => rr < 0 || rr >= BOARD
       || cc < 0 || cc >= BOARD)) return false;
-  const otherOcc = new Map();   // 'r,c' -> [物体引用,...](直接存引用, 防 key 反查错乱)
-  for (const x of objs) {
-    if (x === o || !x.placed) continue;
-    for (const p of x.cells()) {
-      const k = p.join(',');
-      if (!otherOcc.has(k)) otherOcc.set(k, []);
-      otherOcc.get(k).push(x);
-    }
-  }
-  const treeRec = objs.find(x => x !== o && x.placed && x.key === 'tree');
-  const treeSet = treeRec
-    ? new Set(treeRec.cells().map(p => p.join(','))) : null;
-  const trainRec = objs.find(x => x !== o && x.placed && x.key === 'train');
-  const trainCells = trainRec
-    ? new Set(trainRec.cells().map(p => p.join(','))) : null;
-  const trainUpper = !!(trainRec && treeSet
-    && trainRec.cells().some(p => treeSet.has(p.join(','))));
-  if (o.key === 'tree')
-    return _treeRootsAt(o.base, o.ori, r, c)
-      .every(([rr, cc]) => terrain[rr][cc]);
-  if (o.key === 'train') {
-    if (treeSet && cells.some(p => treeSet.has(p.join(',')))) return true;
-    return _trainBalanced(cells, terrain);
-  }
-  const isMonkey = o.key === 'monkey';
-  const trainHit = !!trainCells
-    && cells.some(p => trainCells.has(p.join(',')));
-  const treeHit = !!treeSet && cells.some(p => treeSet.has(p.join(',')));
-  const animalsAt = (rr, cc) => (otherOcc.get(rr + ',' + cc) || [])
-    .filter(x => x.key === 'monkey' || x.key === 'octopus'
-      || x.key === 'squid');   // 苍蝇不在 objs, 不参与摆放判定
-  const layerFree = layer => !cells.some(([rr, cc]) =>
-    animalsAt(rr, cc).some(x => objLayerOf(objs, x, terrain) === layer));
-  // 动物: 先看下层能不能摆, 不能摆就尝试摆上面(苍蝇不参与)
-  // 1) 下层: 与车有交集(车提供支撑) 或 纯地形(猴全陆/海物全海)
-  if (trainHit
-      || cells.every(([rr, cc]) =>
-        isMonkey ? !!terrain[rr][cc] : !terrain[rr][cc])) {
-    if (layerFree('lower')) return true;
-  }
-  // 2) 下层摆不了 -> 试上层: 与车有交集 或 树上猴; 同层不重合
-  if ((trainHit || (isMonkey && treeHit)) && layerFree('upper'))
+  const orp = o.r, ocp = o.c, opp = o.placed;
+  o.r = r; o.c = c; o.placed = true;
+  try {
+    // 树: 根须在陆(树冠随意)
+    if (o.key === 'tree'
+        && !_treeRootsAt(o.base, o.ori, r, c)
+          .every(([rr, cc]) => terrain[rr][cc])) return false;
+    // 全盘层级判定 + 同层动物不重叠(与客户端同源);
+    // 候选物体必须进入视图(validDeploy 回溯时它还不在 objs 里)
+    const view = objs.includes(o) ? objs : objs.concat([o]);
+    const layers = computeLayersOf(view, terrain);
+    if (!layers) return false;
+    if (layerConflictCellsOf(view, layers).size) return false;
     return true;
-  return false;
+  } finally { o.r = orp; o.c = ocp; o.placed = opp; }
 }
 function makeObj(def, r, c, ori) {
   return { key: def.key, base: def.cells, ori, r, c, placed: true,
