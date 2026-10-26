@@ -16,6 +16,32 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+/* ===== 模组系统: require 各模组 mod.js 自注册, 同步装配(defaultOn) =====
+ * mod.js 与 mods/index.js 均 UMD: node 下注册到 global, 与浏览器同源同数据 */
+let SRV_MODS = null;
+try {
+    const ModEngine = require('./mod_engine.js');
+    require('./mods/index.js');
+    const man = global.MODS_MANIFEST || { mods: [] };
+    for (const m of man.mods) {
+        try { require(path.join(__dirname, 'mods', m.dir, 'mod.js')); }
+        catch (e) { console.log('[mods] ' + m.dir + ' 装载失败: ' + e.message); }
+    }
+    const list = man.mods.filter(m => m.defaultOn)
+        .map(m => ({ dir: m.dir, priority: m.priority | 0 }));
+    SRV_MODS = ModEngine.ModRuntime.loadRegistered(list, global.MODS_REG);
+    if (!SRV_MODS.placeable.length) {
+        console.log('[mods] 无可摆放物体, 用内置规则');
+        SRV_MODS = null;
+    }
+} catch (e) { console.log('[mods] 装载失败, 用内置规则: ' + e.message); }
+function _modsHash(list) {
+  let h = 5381;
+  for (const ch of [...(list || [])].sort().join('|'))
+    h = (((h * 33) ^ ch.charCodeAt(0)) >>> 0);
+  return h.toString(16);
+}
+
 const AUTH = process.argv.includes('--auth');
 const PORT = Number((process.argv.find(a => a.startsWith('--port='))
   || '--port=8787').split('=')[1]) || 8787;
@@ -212,7 +238,10 @@ function welcomeAll(room, phase) {
     if (!ctx.uid || !conn.alive) continue;
     conn.sendJson({ t: 'welcome', uid: 'srv', auth: true,
                     players: roster(room),
-                    phase: phase || room.game.phase, target: ctx.uid });
+                    phase: phase || room.game.phase, target: ctx.uid,
+                    mods: (SRV_MODS && SRV_MODS.modDirs) || [],
+                    modsHash: SRV_MODS
+                      ? _modsHash(SRV_MODS.modDirs) : '' });
   }
 }
 
@@ -277,6 +306,15 @@ const OBJECTS = [
   { key: 'squid',  cells: [[0, 0], [0, 1], [0, 2], [1, 0]] },
 ];
 const KEY_BY_IDX = OBJECTS.map(d => d.key);
+/* 模组装配: 用模组物体替换内置 OBJECTS(SRV_MODS 头部已同步装配) */
+if (SRV_MODS && SRV_MODS.placeable.length) {
+    OBJECTS.length = 0;
+    for (const d of SRV_MODS.placeable)
+        OBJECTS.push({ key: d.key, cells: d.cells });
+    KEY_BY_IDX.length = 0;
+    KEY_BY_IDX.push(...OBJECTS.map(x => x.key));
+    console.log('[mods] 已装载: ' + SRV_MODS.modDirs.join(','));
+}
 function transformCells(base, ori) {   // ori = rot + mirror*4
   const rot = ((ori % 4) + 4) % 4, mirror = ori >= 4 ? 1 : 0;
   let pts = base.map(([r, c]) => (mirror ? [r, -c] : [r, c]));
@@ -381,11 +419,13 @@ function layerConflictCellsOf(objs, layers) {
 }
 /* 兼容封装: 单物体层查询(躲避/共用格穿透用) */
 function objLayerOf(objs, o, terrain) {
+  if (SRV_MODS) return SRV_MODS.layerOf(objs, o, terrain);
   const layers = computeLayersOf(objs, terrain);
   const l = layers && layers.get(o);
   return l === 'upper' ? 'upper' : 'lower';
 }
 function canPlaceAt(objs, o, r, c, terrain) {
+  if (SRV_MODS) return SRV_MODS.canPlace(objs, o, r, c, terrain);
   const cells = o.cellsAt(r, c);
   if (cells.some(([rr, cc]) => rr < 0 || rr >= BOARD
       || cc < 0 || cc >= BOARD)) return false;
@@ -668,7 +708,10 @@ function onAuthMsg(room, conn, ctx, m) {
     ctx.uid = String(m.uid || '').slice(0, 32);
     ctx.name = String(m.name || '').slice(0, 16);
     // 苍蝇开关: 由决定地图的人(建房者——房间尚无玩家时)决定, 随 state 同步
-    if (!g.players.size) g.flyOn = !!m.fly;
+    // 苍蝇开关: 房间创建者 join 消息决定; 缺省由 fly_mod 模组启用与否决定
+    if (!g.players.size)
+      g.flyOn = (m.fly !== undefined) ? !!m.fly
+        : !!(SRV_MODS && SRV_MODS.hasFly);
     if (!g.players.has(ctx.uid)) {
       g.players.set(ctx.uid, { name: ctx.name, role: 'undecided',
         alive: true, deployed: false, kills: 0, killedBy: null,

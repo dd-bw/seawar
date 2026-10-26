@@ -23,6 +23,83 @@ const OBJECTS = [
     cells: [[0, 0], [0, 1], [0, 2], [1, 0]] },
 ];
 
+/* ===== 模组系统: 启动时按优先级加载(index.json), 失败回退内置规则 ===== */
+const MODS = { rt: null, manifest: null };
+function _modsFlyEnabled() { return !!(MODS.rt && MODS.rt.hasFly); }
+function _modsHash(list) {
+  let h = 5381;
+  for (const ch of [...(list || [])].sort().join('|'))
+    h = (((h * 33) ^ ch.charCodeAt(0)) >>> 0);
+  return h.toString(16);
+}
+/* 左上角: 已启用模组图标(无 icon.png 用纯黑代替) */
+function _modsBarRender() {
+  if (typeof document === 'undefined') return;
+  let bar = $('modsBar');
+  if (!bar) {
+    bar = document.createElement('div'); bar.id = 'modsBar';
+    bar.style.cssText = 'position:fixed;left:8px;top:8px;z-index:490;'
+      + 'display:flex;gap:4px;pointer-events:none;';
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = '';
+  for (const dir of (MODS.list || [])) {
+    const cell = document.createElement('div');
+    cell.style.cssText = 'width:30px;height:30px;border-radius:4px;'
+      + 'background:#000;border:1px solid #456;overflow:hidden;'
+      + 'display:flex;align-items:center;justify-content:center;';
+    cell.title = dir;
+    const im = new Image();
+    im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+    im.onload = () => { if (im.naturalWidth) cell.appendChild(im); };
+    im.onerror = () => {};   // 无 icon.png: 保持纯黑
+    im.src = 'mods/' + dir + '/icon.png';
+    cell.appendChild(im);
+    bar.appendChild(cell);
+  }
+}
+function _modsLoad(forcedDirs) {
+  try {
+    if (typeof ModEngine === 'undefined') {
+      MODS.err = 'mod_engine.js 未加载'; return;
+    }
+    // 注册表装配: 各模组 mod.js 经 <script> 自注册(file:// 双击即用, 离线可用)
+    const reg = (typeof MODS_REG !== 'undefined' && MODS_REG) || null;
+    const man = (typeof MODS_MANIFEST !== 'undefined' && MODS_MANIFEST) || null;
+    if (!reg || !Object.keys(reg).length) {
+      MODS.err = '未发现任何模组(mods/*/mod.js 未注册)';
+      return;
+    }
+    MODS.manifest = man || { mods: Object.keys(reg)
+      .map(dir => ({ dir, priority: 50 })) };
+    const saved = JSON.parse(localStorage.getItem('seawarMods') || 'null');
+    const want = Array.isArray(forcedDirs) ? forcedDirs
+      : (saved || MODS.manifest.mods.filter(m => m.defaultOn).map(m => m.dir));
+    const list = MODS.manifest.mods
+      .map(m => ({ dir: m.dir, priority: m.priority | 0,
+        enabled: want.includes(m.dir) }))
+      .filter(m => m.enabled);
+    const rt = ModEngine.ModRuntime.loadRegistered(list, reg);
+    if (!rt.placeable.length) {
+      MODS.err = '已启用模组中没有可摆放物体';
+      return;
+    }
+    OBJECTS.length = 0;   // const 数组: 替换内容(引用不变)
+    for (const d of rt.placeable)
+      OBJECTS.push({ key: d.key, name: d.label, cells: d.cells,
+        _adj: d.adj, img: d.img });
+    MODS.rt = rt;
+    MODS.list = rt.modDirs.slice();
+    MODS.hash = _modsHash(MODS.list);
+    try { _modsBarRender(); } catch (e) {}   // 左上角已启用模组图标
+    if (typeof window !== 'undefined' && window.game && window.game.setStatus)
+      window.game.setStatus('已启用模组: ' + MODS.list.join(', '));
+  } catch (e) {
+    MODS.err = '模组加载异常: ' + (e && e.message || e);
+    /* 模组加载失败: 回退内置规则 */
+  }
+}
+
 function transformCells(base, rot, mirror) {
   let pts = base.map(([r, c]) => (mirror ? [r, -c] : [r, c]));
   for (let i = 0; i < rot; i++) pts = pts.map(([r, c]) => [c, -r]);
@@ -204,12 +281,14 @@ function layerConflictCells(objs, layers) {
 }
 /* 兼容封装: 单物体层查询(躲避/绘制 z-order/调试面板用) */
 function objLayer(objs, o, terrain) {
+  if (MODS.rt) return MODS.rt.layerOf(objs, o, terrain);
   const layers = computeLayers(objs, terrain);
   const l = layers && layers.get(o);
   return l === 'upper' ? 'upper' : 'lower';
 }
 
 function canPlace(objs, obj, r, c, terrain) {
+  if (MODS.rt) return MODS.rt.canPlace(objs, obj, r, c, terrain);
   const cells = obj.cellsAt(r, c);
   if (cells.some(([rr, cc]) => rr < 0 || rr >= A_BOARD
       || cc < 0 || cc >= A_BOARD)) return false;
@@ -417,6 +496,7 @@ function loadImgs(cb) {
   };
   // 多候选路径: 相对页(兼容 /cheat-mode_ddbw/ 子目录)/中文显式编码/域名根
   const paths = d => [
+    ...(d.img ? [d.img] : []),   // 模组物品: mods/<dir>/img/xx.png
     'img/' + d.name + '.png',
     'img/' + encodeURIComponent(d.name) + '.png',
     './img/' + d.name + '.png',
@@ -599,8 +679,9 @@ class Game {
     // 大厅三入口(与普通版一致): 加入 / 局域网加入 / 单机 AI
     bind('btnJoin', () => this.joinNet(false));
     bind('btnLanJoin', () => this.joinNet(true));
-    bind('btnAi', () => this.startAI($('flyChk') && $('flyChk').checked));
+    bind('btnAi', () => this.startAI(_modsFlyEnabled()));   // 苍蝇由模组启用
     bind('btnRand', () => this._randomDeploy());
+    bind('btnMods', () => this._openMods());   // 模组管理器
     // 线下轮战(热座): 2-16 人一屏轮流部署/操作
     bind('btnHs', () => this.startHotseat(
       parseInt(($('hsCount') || {}).value, 10) || 2));
@@ -709,6 +790,93 @@ class Game {
     const txt = lines.join('\n');
     const pre = p.querySelector('pre');
     if (pre.textContent !== txt) pre.textContent = txt;   // 变化才重写(省 CPU)
+  }
+
+  /* ---------- 模组管理器: 图标/名称/详情 + 勾选启用 ---------- */
+  _openMods() {
+    let p = $('modsPanel');
+    if (!p) {
+      p = document.createElement('div'); p.id = 'modsPanel';
+      p.style.cssText = 'position:fixed;right:12px;top:12px;z-index:500;'
+        + 'background:rgba(24,28,34,.96);color:#dfe;padding:12px;'
+        + 'border-radius:8px;min-width:340px;max-height:70vh;overflow:auto;'
+        + 'box-shadow:0 4px 14px rgba(0,0,0,.5);font-size:13px;';
+      document.body.appendChild(p);
+    }
+    const man = (MODS.manifest && MODS.manifest.mods) || [];
+    const saved = JSON.parse(localStorage.getItem('seawarMods') || 'null');
+    p.innerHTML = '<b>模组管理</b>'
+      + '<button id="modsClose" style="float:right">x</button>'
+      + '<div style="font-size:11px;color:#9ab;margin:4px 0">'
+      + '当前哈希: ' + (MODS.hash || '-') + '(房间内以主机/服务器为准)<br>'
+      + (MODS.err
+        ? '<span style="color:#f87">模组未加载: ' + MODS.err + '</span><br>'
+        : '')
+      + '按 index.json 优先级装配; 勾选后点保存, 刷新页面生效</div>';
+    if (!man.length) {
+      const tip = document.createElement('div');
+      tip.style.cssText = 'color:#f87;font-size:12px;margin:8px 0;';
+      tip.textContent = '没有可显示的模组: ' + (MODS.err
+        || 'index.json 的 mods 列表为空');
+      p.appendChild(tip);
+    }
+    for (const m of man) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;margin:6px 0;'
+        + 'background:rgba(255,255,255,.04);padding:6px;border-radius:6px;';
+      // 封面: icon.png; 无图/加载失败 -> 纯黑
+      const icon = document.createElement('div');
+      icon.style.cssText = 'width:44px;height:44px;border-radius:4px;'
+        + 'background:#000;flex:none;overflow:hidden;'
+        + 'display:flex;align-items:center;justify-content:center;';
+      const info = document.createElement('div'); info.style.flex = '1';
+      info.innerHTML = '<b>' + m.dir + '</b>'
+        + '<div style="font-size:11px;color:#9ab">' + (m.desc || '') + '</div>'
+        + '<div class="mi" style="font-size:11px;color:#789">…</div>';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.checked =
+        saved ? saved.includes(m.dir) : !!m.defaultOn;
+      cb.dataset.dir = m.dir; cb.className = 'modChk';
+      row.appendChild(icon); row.appendChild(info); row.appendChild(cb);
+      p.appendChild(row);
+      // 异步补 mod.json 的名称/详细信息 + icon.png(双候选路径, 失败保持纯黑)
+      (async () => {
+        const bases = ['mods/', '/mods/'];
+        for (const base of bases) {
+          try {
+            const mr = await fetch(base + m.dir + '/mod.json',
+              { cache: 'no-cache' });
+            if (!mr.ok) continue;
+            const meta = ModEngine.parseJsonc(await mr.text());
+            if (meta) {
+              info.querySelector('b').textContent =
+                (meta.name || m.dir) + '(优先级 ' + m.priority + ')';
+              info.querySelector('.mi').textContent =
+                (meta.desc || '') + ' [api' + (meta.apiVersion | 0) + ']';
+            }
+            break;
+          } catch (e) {}
+        }
+        const im = new Image();
+        im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+        im.onload = () => {
+          if (im.naturalWidth) { icon.innerHTML = ''; icon.appendChild(im); }
+        };
+        im.onerror = () => {};   // 纯黑兜底
+        im.src = bases[0] + m.dir + '/icon.png';
+      })();
+    }
+    const save = document.createElement('button');
+    save.textContent = '保存';
+    save.onclick = () => {
+      const dirs = [...p.querySelectorAll('.modChk')]
+        .filter(c => c.checked).map(c => c.dataset.dir);
+      localStorage.setItem('seawarMods', JSON.stringify(dirs));
+      save.textContent = '已保存, 刷新页面生效';
+    };
+    p.appendChild(save);
+    p.querySelector('#modsClose').onclick = () => { p.style.display = 'none'; };
+    p.style.display = 'block';
   }
 
   /* ---------- 物体坞(真拖拽: pointerdown 抓取 + 指针捕获) ---------- */
@@ -937,7 +1105,7 @@ class Game {
     this._specSynced = false;
     // 苍蝇: 服务器模式以服务器下发为准; P2P/Mesh 无服务器,
     // 任一加入者勾选即全房开启(各端就近收敛)
-    this.flyOn = !!($('flyChk') && $('flyChk').checked);
+    this.flyOn = _modsFlyEnabled();   // 苍蝇由模组启用(fly_mod)
     // 连接期间禁用大厅按钮(防连点/重复建房)
     this._lobbyBtns = ['btnJoin', 'btnLanJoin', 'btnAi', 'btnHs']
       .map(id => $(id)).filter(Boolean);
@@ -954,9 +1122,11 @@ class Game {
         this.tp = tp; this.sess = sess;
         // 苍蝇选项: 大厅勾选; P2P 下只有第一参战者(传输主机)的决定生效,
         // 服务器模式以服务器下发为准
-        sess.flyOn = !!($('flyChk') && $('flyChk').checked);
+        sess.flyOn = _modsFlyEnabled();   // 苍蝇由模组启用(fly_mod)
         if (this.tp && this.tp.kind === 'p2p' && !this.tp.isHost)
           this.flyOn = false;
+        sess.modsList = (MODS.list || []).slice();   // 模组哈希同步(苍蝇同款)
+        sess.modsHash = MODS.hash || '';
         sess.setTransport(tp);
         this.hb = new HB.Heartbeat(() => sess, () => this.tp);
         this.hb.start();
@@ -1269,6 +1439,20 @@ class Game {
     for (const b of (this._lobbyBtns || [])) b.disabled = false;
     const s = this.sess;
     if (!s) return;
+    if (s.modsHash && this.phase !== 'battle' && !this._modsAdopting) {
+      if (this._modsHashCur === undefined) this._modsHashCur = MODS.hash;
+      if (s.modsHash !== this._modsHashCur) {
+        this._modsHashCur = s.modsHash;
+        if (s.modsHash !== MODS.hash) {   // 以主机/服务器列表重载(苍蝇同款语义)
+          this._modsAdopting = true;
+          this.setStatus('模组与房间不一致, 正在同步…');
+          _modsLoad(s.modsList).then(() => {
+            this._modsAdopting = false;
+            this.setStatus('模组已同步: ' + (MODS.list || []).join(', '));
+          });
+        }
+      }
+    }
     if (this._rolePending && s._phaseKnown) {   // 房间状态已确认 -> 弹身份选择
       this._rolePending = false;
       if (this._rolePendingTO) {
@@ -1826,6 +2010,20 @@ class Game {
       const o = this.dragging.obj;
       const cells = transformCells(o.base, o.rot, o.mirror)
         .map(([dr, dc]) => [r + dr, c + dc]);
+      // 模组模式: 红白格走引擎单一真源(悬空='all' 全红; 否则仅冲突格红)
+      let modBad = null;
+      if (MODS.rt) {
+        const or0 = o.r, oc0 = o.c, op0 = o.placed;
+        o.r = r; o.c = c; o.placed = true;
+        try {
+          const view = this.myObjs.includes(o)
+            ? this.myObjs : this.myObjs.concat([o]);
+          const L = ModEngine.computeLayersRules(view, this.terrain,
+            MODS.rt.rules, MODS.rt.rules.vars);
+          modBad = L ? ModEngine.conflictCellsRules(view, L, MODS.rt.rules)
+            : 'all';
+        } finally { o.r = or0; o.c = oc0; o.placed = op0; }
+      }
       // 全盘判定(与 canPlace 单一真源): 试放 -> 层级 -> 同层冲突格
       const or0 = o.r, oc0 = o.c, op0 = o.placed;
       o.r = r; o.c = c; o.placed = true;
@@ -1860,6 +2058,8 @@ class Game {
         let ok = true;
         if (valid) {                      // 整体合法: 全白
           ok = true;
+        } else if (modBad !== null) {     // 模组模式: 引擎单一真源
+          ok = modBad !== 'all' && !!(modBad.has && modBad.has(rr + ',' + cc));
         } else if (!inB) {
           ok = false;
         } else if (o.key === 'tree') {
@@ -2540,7 +2740,7 @@ class Game {
   startHotseat(n) {
     n = Math.min(16, Math.max(2, n | 0 || 2));
     this.mode = 'hs'; this.phase = 'hs-handoff';
-    this.flyOn = !!($('flyChk') && $('flyChk').checked);
+    this.flyOn = _modsFlyEnabled();   // 苍蝇由模组启用(fly_mod)
     this.hs = { n, idx: 0, order: [], turn: 0, boards: [] };
     const hsTerrain = genTerrain();   // 轮战: 全员共用一张地图
     for (let i = 0; i < n; i++)
@@ -3450,8 +3650,9 @@ class Game {
 /* ==================== 启动 ==================== */
 if (typeof window !== 'undefined') {
   window.HB = window.HB || {};   // net.js 在前面已加载并赋值
-  window.addEventListener('DOMContentLoaded', () => {
+  window.addEventListener('DOMContentLoaded', async () => {
     document.title += ' ' + GAME_VER;   // 标签页常显版本, 部署核对用
+    _modsLoad();   // 模组加载(同步, 失败回退内置)
     loadImgs(() => {
       window.game = new Game();
       // 名称/房间号齐全 -> 直接进经典模式(同源局域网服务器优先)

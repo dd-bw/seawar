@@ -165,7 +165,8 @@ class NetSession {
   }
 
   requestJoin() {
-    this.sendLimited({ t: 'join', name: this.myName, fly: !!this.flyOn });
+    this.sendLimited({ t: 'join', name: this.myName, fly: !!this.flyOn,
+      mods: this.modsList || [], modsHash: this.modsHash || '' });
   }
   chooseRole(role) {
     if (role !== 'player' && role !== 'spec') return;
@@ -238,7 +239,9 @@ class NetSession {
     const players = {};
     for (const [u, mm] of this.members) players[u] = mm.view();
     this.sendLimited({ t: 'welcome', players,
-                       phase: this.phase, target });
+                       phase: this.phase, target,
+                       mods: this.modsList || [],
+                       modsHash: this.modsHash || '' });
   }
   /* 花名册状态哈希: 阶段 + 成员(uid/name/role/alive/deployed) 的确定性摘要,
    * 随心跳广播; 与他人不一致 -> 触发 sync_req 重新拉取全量花名册 */
@@ -322,6 +325,11 @@ class NetSession {
   }
 
   _onJoin(uid, msg) {
+    // 模组哈希: 主机未定(首个加入者)时采纳加入者的列表(苍蝇同款语义)
+    if (!this.modsHash && msg.modsHash) {
+      this.modsHash = msg.modsHash;
+      this.modsList = msg.mods || [];
+    }
     if (!uid || uid === this.myUid || this.members.has(uid)) return;
     const name = NetSession.cleanName(msg.name);
     const m = new Member(uid, name);
@@ -357,6 +365,10 @@ class NetSession {
   _onWelcome(msg, fromUid) {
     if (msg.target !== this.myUid) return;
     this._phaseKnown = true;   // 房间状态已确认(身份选择解除"加载中")
+    if (msg.modsHash) {   // 房间模组哈希同步(苍蝇同款: 以主机/服务器为准)
+      this.modsHash = msg.modsHash;
+      this.modsList = msg.mods || this.modsList || [];
+    }
     if (msg.auth) this._srvAuth = true;   // 权威服务器模式: 开局/结果以服务器为准
     // 对局已开战: 本地若还挂着"参战"(welcome 未达前自封), 强制降级观战 ——
     // 必须在 adopt 循环前执行, 否则循环会把这个越权角色再广播给全房
