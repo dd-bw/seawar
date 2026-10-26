@@ -169,13 +169,13 @@ function canPlace(objs, obj, r, c, terrain) {
   if (cells.some(([rr, cc]) => rr < 0 || rr >= A_BOARD
       || cc < 0 || cc >= A_BOARD)) return false;
   // 其他已放置物体占用表(多占用: 一格可被多个物体共享)
-  const otherOcc = new Map();   // 'r,c' -> [key,...]
+  const otherOcc = new Map();   // 'r,c' -> [物体引用,...](直接存引用, 防 key 反查错乱)
   for (const o of objs) {
     if (o === obj || !o.placed) continue;
     for (const [rr, cc] of o.cells()) {
       const k = rr + ',' + cc;
       if (!otherOcc.has(k)) otherOcc.set(k, []);
-      otherOcc.get(k).push(o.key);
+      otherOcc.get(k).push(o);
     }
   }
   // 树/火车参照(树占上下两层; 车叠树 -> 一定在上层)
@@ -204,9 +204,8 @@ function canPlace(objs, obj, r, c, terrain) {
     && cells.some(p => trainCells.has(p.join(',')));
   const treeHit = !!treeSet && cells.some(p => treeSet.has(p.join(',')));
   const animalsAt = (rr, cc) => (otherOcc.get(rr + ',' + cc) || [])
-    .map(k => objs.find(o => o.placed && o.key === k))
-    .filter(o => o && (o.key === 'monkey' || o.key === 'octopus'
-      || o.key === 'squid'));
+    .filter(o => o.key === 'monkey' || o.key === 'octopus'
+      || o.key === 'squid');   // 苍蝇不在 objs, 不参与摆放判定
   const layerFree = layer => !cells.some(([rr, cc]) =>
     animalsAt(rr, cc).some(o => objLayer(objs, o, terrain) === layer));
   // 1) 先试下层
@@ -540,6 +539,7 @@ class Game {
       // R=随机摆放 / Enter=确认部署(仅部署阶段; 输入框中不触发)
       const tag = e.target && e.target.tagName;
       if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        if (e.key === 'p' || e.key === 'P') this._toggleDebug();
         if ((e.key === 'r' || e.key === 'R') && this.phase === 'deploy')
           this._randomDeploy();
         if (e.key === 'Enter' && this.phase === 'deploy') {
@@ -548,6 +548,74 @@ class Game {
       }
     });
     window.addEventListener('resize', () => { this._layoutGrid(); this.drawAll(); });
+  }
+
+  /* ---------- 调试模式(P 键开关): 显示每物体层/位置/旋转镜像/占格 ---------- */
+  _toggleDebug() {
+    if (!['deploy', 'battle', 'over'].includes(this.phase)) return;
+    this._debugOn = !this._debugOn;
+    if (this._debugOn) {
+      let p = $('dbgPanel');
+      if (!p) {
+        p = document.createElement('div');
+        p.id = 'dbgPanel';
+        p.style.cssText = 'position:fixed;right:8px;top:8px;z-index:500;'
+          + 'background:rgba(20,24,30,.92);color:#d8f0d8;'
+          + 'font:12px/1.5 Consolas,monospace;padding:8px 10px;'
+          + 'border-radius:6px;max-height:70vh;overflow:auto;'
+          + 'box-shadow:0 2px 8px rgba(0,0,0,.4);';
+        const btn = document.createElement('button');
+        btn.textContent = '复制全部';
+        btn.style.cssText = 'margin-bottom:6px;font-size:12px;';
+        btn.onclick = () => {
+          const txt = p.querySelector('pre').textContent;
+          const done = () => { btn.textContent = '已复制';
+            setTimeout(() => { btn.textContent = '复制全部'; }, 900); };
+          if (navigator.clipboard && navigator.clipboard.writeText)
+            navigator.clipboard.writeText(txt).then(done, done);
+          else {
+            const ta = document.createElement('textarea');
+            ta.value = txt; document.body.appendChild(ta); ta.select();
+            try { document.execCommand('copy'); } catch (e) {}
+            ta.remove(); done();
+          }
+        };
+        const pre = document.createElement('pre');
+        pre.style.margin = '0';
+        p.appendChild(btn); p.appendChild(pre);
+        document.body.appendChild(p);
+      }
+      p.style.display = 'block';
+      this._debugRender();
+    } else if ($('dbgPanel')) $('dbgPanel').style.display = 'none';
+  }
+  _debugRender() {
+    const p = $('dbgPanel');
+    if (!p || !this._debugOn) return;
+    const L = k => (k === 'lower' ? '下' : '上');
+    const lines = [];
+    const dump = (title, objs, terrain) => {
+      lines.push('== ' + title + ' ==');
+      for (const o of (objs || [])) {
+        if (!o || !o.placed) continue;
+        const lay = terrain ? objLayer(objs, o, terrain) : '?';
+        lines.push(o.key + ' 层:' + (typeof lay === 'string' ? L(lay) : lay)
+          + ' 位置:(' + o.r + ',' + o.c + ') 旋转:' + (o.rot | 0)
+          + ' 镜像:' + (o.mirror ? '有' : '无')
+          + ' 占格:' + o.cells().map(q => '(' + q[0] + ',' + q[1] + ')').join(''));
+      }
+    };
+    dump('我方海图', this.myObjs, this.terrain);
+    if (this.flyOn && this.myFly)
+      lines.push('我方苍蝇 (' + this.myFly.r + ',' + this.myFly.c + ') 1×1');
+    if (this.mode === 'ai' && Array.isArray(this.enemyObjs)) {
+      dump('AI 海图', this.enemyObjs, this.terrain);
+      if (this.flyOn && this.aiFly)
+        lines.push('AI 苍蝇 (' + this.aiFly.r + ',' + this.aiFly.c + ') 1×1');
+    }
+    const txt = lines.join('\n');
+    const pre = p.querySelector('pre');
+    if (pre.textContent !== txt) pre.textContent = txt;   // 变化才重写(省 CPU)
   }
 
   /* ---------- 物体坞(真拖拽: pointerdown 抓取 + 指针捕获) ---------- */
@@ -1201,6 +1269,8 @@ class Game {
 
   _backToMenu(reason) {
     this.sess = null; this.mode = null; this.phase = 'menu';
+    this._debugOn = false;
+    if ($('dbgPanel')) $('dbgPanel').style.display = 'none';
     this._battleFlashed = false;
     this._rolePending = false;
     if (this._rolePendingTO) {
@@ -1236,6 +1306,7 @@ class Game {
 
   /* ==================== 五、绘制 ==================== */
   drawAll() {
+    if (this._debugOn) this._debugRender();   // 调试面板随重绘刷新
     if (this.mode === 'hs'
         && (this.phase === 'battle' || this.phase === 'over')) {
       this._hsDrawAll(); return;
@@ -1500,13 +1571,13 @@ class Game {
       const cells = transformCells(o.base, o.rot, o.mirror)
         .map(([dr, dc]) => [r + dr, c + dc]);
       // 其他物体占用表(重叠规则)
-      const otherOcc = new Map();   // 'r,c' -> [otherKey,...]
+      const otherOcc = new Map();   // 'r,c' -> [物体引用,...](直接存引用)
       for (const x of this.myObjs) {
         if (x === o || !x.placed) continue;
         for (const [rr, cc] of x.cells()) {
           const k = rr + ',' + cc;
           if (!otherOcc.has(k)) otherOcc.set(k, []);
-          otherOcc.get(k).push(x.key);
+          otherOcc.get(k).push(x);
         }
       }
       // 分层模型(与 canPlace 同规则): 车叠树->上层; 下层=地形(或下层车里);
@@ -1564,10 +1635,9 @@ class Game {
             const upperOk = o.key === 'monkey'
               ? (onTree || onUpperTrain) : onUpperTrain;
             let lowerConflict = false, upperConflict = false;
-            for (const k2 of (otherOcc.get(k) || [])) {
-              const o2 = this.myObjs.find(x => x.placed && x.key === k2);
-              if (!o2 || (o2.key !== 'monkey' && o2.key !== 'octopus'
-                  && o2.key !== 'squid')) continue;
+            for (const o2 of (otherOcc.get(k) || [])) {
+              if (o2.key !== 'monkey' && o2.key !== 'octopus'
+                  && o2.key !== 'squid') continue;
               if (objLayer(this.myObjs, o2, this.terrain) === 'lower')
                 lowerConflict = true;
               else upperConflict = true;
