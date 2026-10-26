@@ -343,13 +343,13 @@ function canPlaceAt(objs, o, r, c, terrain) {
   const cells = o.cellsAt(r, c);
   if (cells.some(([rr, cc]) => rr < 0 || rr >= BOARD
       || cc < 0 || cc >= BOARD)) return false;
-  const otherOcc = new Map();
+  const otherOcc = new Map();   // 'r,c' -> [物体引用,...](直接存引用, 防 key 反查错乱)
   for (const x of objs) {
     if (x === o || !x.placed) continue;
     for (const p of x.cells()) {
       const k = p.join(',');
       if (!otherOcc.has(k)) otherOcc.set(k, []);
-      otherOcc.get(k).push(x.key);
+      otherOcc.get(k).push(x);
     }
   }
   const treeRec = objs.find(x => x !== o && x.placed && x.key === 'tree');
@@ -372,9 +372,8 @@ function canPlaceAt(objs, o, r, c, terrain) {
     && cells.some(p => trainCells.has(p.join(',')));
   const treeHit = !!treeSet && cells.some(p => treeSet.has(p.join(',')));
   const animalsAt = (rr, cc) => (otherOcc.get(rr + ',' + cc) || [])
-    .map(k => objs.find(x => x.placed && x.key === k))
-    .filter(x => x && (x.key === 'monkey' || x.key === 'octopus'
-      || x.key === 'squid'));
+    .filter(x => x.key === 'monkey' || x.key === 'octopus'
+      || x.key === 'squid');   // 苍蝇不在 objs, 不参与摆放判定
   const layerFree = layer => !cells.some(([rr, cc]) =>
     animalsAt(rr, cc).some(x => objLayerOf(objs, x, terrain) === layer));
   // 动物: 先看下层能不能摆, 不能摆就尝试摆上面(苍蝇不参与)
