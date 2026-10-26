@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>联机海战</title>
+<script src="./mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body { font-family: "Microsoft YaHei", sans-serif; background: #eef3f8; }
+  #app { max-width: 1400px; margin: 0 auto; padding: 10px; }
+  #topbar { display: flex; align-items: center; gap: 12px; padding: 6px 0; flex-wrap: wrap; }
+  #names { font-size: 13px; color: #555; flex: 1; }
+  #status { font-size: 14px; color: #c0392b; min-height: 20px; padding: 2px 0; }
+  #lobby { background: #fff; border-radius: 8px; padding: 16px; max-width: 420px;
+           box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  #lobby input { padding: 6px 8px; margin: 4px 0; width: 100%; border: 1px solid #ccd;
+                 border-radius: 4px; }
+  #lobby button { padding: 8px 18px; margin-top: 8px; cursor: pointer;
+                  background: #2d5aa0; color: #fff; border: 0; border-radius: 4px; }
+  /* 棋盘对齐: 左列固定我的海图宽度, 右列自适应; 顶部对齐 */
+  #boards { display: grid; grid-template-columns: 336px 1fr; gap: 20px;
+            align-items: start; }
+  .boardbox { background: #fff; border-radius: 8px; padding: 8px;
+              box-shadow: 0 1px 4px rgba(0,0,0,.08);
+              display: flex; flex-direction: column; align-items: center; }
+  .boardtitle { font-size: 13px; color: #333; margin-bottom: 4px;
+                text-align: center; min-height: 20px; line-height: 20px; }
+  .boardtitle.cur { color: #c0392b; font-weight: bold; }
+  canvas { display: block; touch-action: none; border: 1px solid #ccd; background: #fff; }
+  /* 玩家地图: CSS Grid 自动排布, 列数由 JS 按可用宽度动态设置 */
+  #players { display: grid; gap: 12px; align-items: start;
+             justify-content: start; }
+  #playersWrap { display: flex; flex-direction: column; align-items: stretch; }
+  #shipbar { margin-top: 0; display: flex; gap: 8px; align-items: center;
+             justify-content: center; }
+  #shipbar canvas { border: 0; max-width: 100%; height: auto; }
+  #confirmBtn { padding: 8px 18px; cursor: pointer; background: #2d7a3a; color: #fff;
+                border: 0; border-radius: 4px; }
+  #confirmBtn:disabled { background: #999; cursor: default; }
+  /* 旋转区: 部署中显示在船坞下方, 拖船放入即旋转(与空格等效) */
+  #rotZone { margin: 8px auto 0; max-width: 336px; padding: 10px 0;
+             text-align: center; font-size: 13px; color: #2d5aa0;
+             border: 2px dashed #2d5aa0; border-radius: 8px;
+             background: rgba(45,90,160,.06); }
+  #roleDlg { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex;
+             align-items: center; justify-content: center; z-index: 10; }
+  #roleDlg .card { background: #fff; border-radius: 8px; padding: 20px; text-align: center; }
+  #roleDlg button { margin: 8px; padding: 8px 24px; cursor: pointer; border: 0;
+                    border-radius: 4px; color: #fff; }
+  .hidden { display: none !important; }
+</style>
+<script defer src="https://cdnstatic.tencentcs.com/edgeone/pages/assets/unified.js" data-set=""></script></head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <b>联机海战</b>
+    <span id="roomNo" style="font-size:13px;color:#2d5aa0"></span>
+    <span id="names"></span>
+  </div>
+  <div id="status"></div>
+  <div><button id="exitBtn" class="hidden">退出对战</button>
+       <button id="restartBtn" class="hidden">申请重开</button>
+       <button id="agreeBtn" class="hidden">同意重开</button></div>
+
+  <div id="lobby">
+    <h3>加入房间</h3>
+    <input id="inName" placeholder="昵称" maxlength="20">
+    <input id="inRoom" placeholder="房间号(相同才能联机)" maxlength="24">
+    <button id="btnJoin">加入</button>
+    <button id="btnLanJoin" style="background:#2d7a3a">局域网加入</button>
+    <button id="btnAi">单机 AI</button>
+  </div>
+
+  <div id="game" class="hidden">
+    <div id="boards">
+      <div class="boardbox" id="mineBox">
+        <div class="boardtitle" id="mineTitle">我的海图(部署/对方攻击记录)</div>
+        <canvas id="mineC" width="336" height="336"></canvas>
+        <div class="boardtitle" id="myInfo" style="white-space:pre-line"></div>
+      </div>
+      <div id="playersWrap" class="hidden">
+        <div class="boardtitle">玩家地图(点击开火)</div>
+        <div id="players"></div>
+      </div>
+    </div>
+    <div id="shipbar">
+      <canvas id="dockC" width="700" height="52"></canvas>
+      <button id="confirmBtn" disabled>确认部署</button>
+    </div>
+    <div id="rotZone" class="hidden">⟳ 拖到这里旋转</div>
+  </div>
+</div>
+
+<div id="roleDlg" class="hidden">
+  <div class="card">
+    <h3>请选择你的身份</h3>
+    <p style="font-size:12px;color:#667;margin:8px 0">参战：部署舰队并参与混战<br>
+       观战：只看别人打，不显示自己的海图</p>
+    <button style="background:#2d7a3a" id="btnPlayer">参战</button>
+    <button style="background:#2d5aa0" id="btnSpec">观战</button>
+  </div>
+</div>
+
+<script src="net.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
