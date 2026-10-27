@@ -1,31 +1,27 @@
-/* ===== 苍蝇机制模组 — 不可摆放物 + 每回合 update 示例 =====
+/* ===== 苍蝇机制模组 — 依赖前置 + patch/钩子示例(v2) =====
  * 每方一只 1x1 苍蝇: 不可摆放, 开战随机生成, 每回合(每次开火结算后)
  * 四方向随机游走一格, 被打中直接判整队阵亡, 位置仅主人可见。
  * 自注册: <script src="mods/fly_mod/mod.js">
- */
+ *
+ * 演示要点:
+ *  - requires: 声明前置模组(苍蝇的随机位置依赖基础动物模组的棋盘) ——
+ *    未加载前置时"应用"会报错, 管理器也会显示依赖徽标;
+ *  - patches: 直接覆盖 Core 上的最底层函数(Core.flySpawn/flyWander);
+ *  - hooks.onShot: 链式落点判定钩子(与服务器权威判定同源)。 */
 (function (g) {
 'use strict';
 g.ModEngine.registerMod('fly_mod', {
     meta: {
         name: '苍蝇机制',
-        apiVersion: 1,
+        apiVersion: 2,
+        defaultOn: true,   // 默认启用(与标准动物海战一同作为基础组合)
         desc: '每方一只 1x1 苍蝇: 不可摆放物, 每回合随机游走, '
-            + '被打中直接判整队阵亡',
+            + '被打中直接判整队阵亡。要求前置: 标准动物海战。',
     },
-    items: {
-        imgrace: 45,
-        items: [
-            {
-                name: 'fly',
-                label: '苍蝇',
-                img: '苍蝇.png',
-                placeable: false,   // 不可摆放物: 不进物体坞, 开战由钩子生成
-                shape: [[0, 0]],    // 1x1
-                hidden: true,       // 不在调试面板物体列表显示
-            },
-        ],
-    },
-    /* 苍蝇运行参数(权威端与客户端共同遵守) */
+    /* 前置模组: 缺失/未加载/排序在后时, "应用"阶段会被拦截或自动修正顺序 */
+    requires: ['mode_default'],
+
+    /* ---- 苍蝇运行参数(记录用, 实际行为由下方 patches/hook 决定) ---- */
     rules: {
         fly: {
             spawn: 'random',        // 开战随机生成(每方一只)
@@ -36,27 +32,33 @@ g.ModEngine.registerMod('fly_mod', {
             hideOnFiredCell: true,  // 落点格有圈叉标记时不显示图像
         },
     },
-    /* ---- 钩子(真函数, 沙箱白名单 ctx, 异常自动跳过) ---- */
-    hooks: {
-        /* 每回合 update: 权威端每次开火结算后调用 —— 苍蝇随机游走 */
-        update(ctx) {
-            // ctx: { board, uids, flyOf(uid)->{r,c}|null,
-            //        setFly(uid,r,c), random01()->[0,1) }
-            for (const uid of ctx.uids) {
-                const f = ctx.flyOf(uid);
-                if (!f) continue;
-                const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-                const d = dirs[Math.floor(ctx.random01() * 4)];
-                const nr = f.r + d[0], nc = f.c + d[1];
-                if (nr >= 0 && nr < ctx.board.length
-                    && nc >= 0 && nc < ctx.board.length)
-                    ctx.setFly(uid, nr, nc);
-            }
-            return { changed: true };
+
+    /* ---- 补丁: 覆盖 Core 上的底层函数 ----
+     * Core.flySpawn(game)  -> {r,c} 开战苍蝇出生点;
+     * Core.flyWander(fly, game) -> {r,c} 游走一格后的新位置(或返回原位)。 */
+    patches: {
+        flySpawn(game) {
+            const N = g.ModEngine ? (game && game.terrain ? game.terrain.length : 10) : 10;
+            return { r: Math.floor(Math.random() * N),
+                     c: Math.floor(Math.random() * N) };
         },
-        /* 每炮落点判定: 命中苍蝇 -> 整队阵亡(走淘汰链) */
+        flyWander(fly, game) {
+            const N = game && game.terrain ? game.terrain.length : 10;
+            const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+            const d = dirs[Math.floor(Math.random() * 4)];
+            const nr = fly.r + d[0], nc = fly.c + d[1];
+            if (nr >= 0 && nr < N && nc >= 0 && nc < N)
+                return { r: nr, c: nc };   // 不出界才移动
+            return { r: fly.r, c: fly.c };
+        },
+    },
+
+    /* ---- 链式落点判定钩子 ----
+     * onShot(ctx): ctx = { shooter, target, r, c, flyOf(target)->{r,c}|null }
+     * 返回 { hit:true, kills:true, res:'sunk', reason } 即走整队淘汰链;
+     * 返回 { hit:false } / 不返回 -> 继续后续判定。 */
+    hooks: {
         onShot(ctx) {
-            // ctx: { shooter, target, r, c, flyOf(target) }
             const f = ctx.flyOf(ctx.target);
             if (f && f.r === ctx.r && f.c === ctx.c)
                 return { hit: true, kills: true, res: 'sunk',
