@@ -175,6 +175,7 @@ function _modsBoot(forcedDirs) {
  * 模组热应用后调用: 恢复背景色、按钮显隐、canvas 尺寸、dock、shipbar、
  * 玩家面板、标题栏等所有可能被模组补丁修改的 UI 状态。 */
 function _resetUIForMods(C) {
+  const _txt = (id, s) => { const el = $(id); if (el) el.textContent = s; };
   const cfg = C && C.config || {};
   const boardSize = (cfg.boardSize | 0) || 10;
   const cell = (cfg.cell | 0) || 36;
@@ -207,10 +208,10 @@ function _resetUIForMods(C) {
   _rebuildDock();
 
   /* 6. 玩家面板/标题栏重置 */
-  _setText('mineTitle', '我的地图(部署/对方攻击记录)');
-  _setText('roomNo', '');
-  _setText('names', '');
-  _setText('myInfo', '');
+  _txt('mineTitle', '我的地图(部署/对方攻击记录)');
+  _txt('roomNo', '');
+  _txt('names', '');
+  _txt('myInfo', '');
 
   /* 7. 状态栏提示 */
   if (window.game && window.game.setStatus)
@@ -232,9 +233,8 @@ function _resetUIForMods(C) {
 function _rebuildDock() {
   const wrap = $('dockWrap');
   if (!wrap) return;
-  // 只清旧 dock 画布; rotZone/mirZone/confirmBtn 是静态结构保留
   for (const c of [...wrap.querySelectorAll('canvas')]) c.remove();
-  if (!window.game) return; // Game 实例未创建时跳过
+  if (!window.game || typeof window.game._buildDock !== 'function') return;
   window.game._buildDock();
 }
 
@@ -1120,6 +1120,7 @@ class Game {
   }
 
   _enterDeploy(name, room) {
+    const _txt = (id, s) => { const el = $(id); if (el) el.textContent = s; };
     this.phase = 'deploy';
     clearTimeout(this._stateTimer); this._stateTick();   // 3s 状态自愈刷新
     this.terrain = genTerrain();
@@ -1153,8 +1154,8 @@ class Game {
     this._show('lobby', false); this._show('game', true);
     this._show('shipbar', true); this._show('exitBtn', true);
     const cb = $('confirmBtn'); if (cb) cb.disabled = false;
-    this._setText('mineTitle', '我的地图(部署/对方攻击记录)');
-    this._setText('roomNo', '房间 ' + room);
+    this._txt('mineTitle', '我的地图(部署/对方攻击记录)');
+    this._txt('roomNo', '房间 ' + room);
     this.setStatus('部署物体：从下方点击抓取拖到地图，空格旋转，M 镜像');
     this._refreshPlayers();
     this.drawAll();
@@ -1176,9 +1177,9 @@ class Game {
     this._show('shipbar', true); this._show('exitBtn', true);
     this._show('revealBtn', true);   // AI 对战: 可直接结束看答案
     const cb = $('confirmBtn'); if (cb) cb.disabled = false;
-    this._setText('mineTitle', '我的地图(部署/对方攻击记录)');
-    this._setText('roomNo', '');
-    this._setText('names', '');
+    this._txt('mineTitle', '我的地图(部署/对方攻击记录)');
+    this._txt('roomNo', '');
+    this._txt('names', '');
     this.setStatus('部署物体：从下方点击抓取拖到地图，空格旋转，M 镜像');
     this._refreshPlayers();
     this.drawAll();
@@ -1189,7 +1190,7 @@ class Game {
     const el = $(id);
     if (el) el.classList.toggle('hidden', !on);
   }
-  _setText(id, txt) {
+  _txt(id, txt) {
     const el = $(id);
     if (el) el.textContent = txt;
   }
