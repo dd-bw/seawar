@@ -4,12 +4,12 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.23-8';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.27-1';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
 /* ==================== 一、物体核心 ==================== */
-const A_BOARD = 10, CELL = 36;
+var A_BOARD = 10, CELL = 36;   // 可被模组 Core.config 覆盖(_modsBoot 赋值)
 const OBJECTS = [
   { key: 'monkey', name: '猴子', _adj: [0, 0],
     cells: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 2]] },
@@ -24,8 +24,9 @@ const OBJECTS = [
 ];
 
 /* ===== 模组系统: 启动时按优先级加载(index.json), 失败回退内置规则 ===== */
-const MODS = { rt: null, manifest: null };
-function _modsFlyEnabled() { return !!(MODS.rt && MODS.rt.hasFly); }
+const MODS = { rt: null, manifest: null, list: [], hash: '',
+  errors: [], notices: [], enabledFly: false, err: null };
+function _modsFlyEnabled() { return !!MODS.enabledFly; }
 function _modsHash(list) {
   let h = 5381;
   for (const ch of [...(list || [])].sort().join('|'))
@@ -46,58 +47,207 @@ function _modsBarRender() {
   for (const dir of (MODS.list || [])) {
     const cell = document.createElement('div');
     cell.style.cssText = 'width:30px;height:30px;border-radius:4px;'
-      + 'background:#000;border:1px solid #456;overflow:hidden;'
+      + 'border:1px solid #456;overflow:hidden;'
       + 'display:flex;align-items:center;justify-content:center;';
     cell.title = dir;
     const im = new Image();
     im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
     im.onload = () => { if (im.naturalWidth) cell.appendChild(im); };
-    im.onerror = () => {};   // 无 icon.png: 保持纯黑
+    im.onerror = () => { cell.style.background = '#000'; };   // 无 icon.png: 纯黑
     im.src = 'mods/' + dir + '/icon.png';
     cell.appendChild(im);
     bar.appendChild(cell);
   }
 }
-function _modsLoad(forcedDirs) {
-  try {
-    if (typeof ModEngine === 'undefined') {
-      MODS.err = 'mod_engine.js 未加载'; return;
-    }
-    // 注册表装配: 各模组 mod.js 经 <script> 自注册(file:// 双击即用, 离线可用)
-    const reg = (typeof MODS_REG !== 'undefined' && MODS_REG) || null;
-    const man = (typeof MODS_MANIFEST !== 'undefined' && MODS_MANIFEST) || null;
-    if (!reg || !Object.keys(reg).length) {
-      MODS.err = '未发现任何模组(mods/*/mod.js 未注册)';
-      return;
-    }
-    MODS.manifest = man || { mods: Object.keys(reg)
-      .map(dir => ({ dir, priority: 50 })) };
-    const saved = JSON.parse(localStorage.getItem('seawarMods') || 'null');
-    const want = Array.isArray(forcedDirs) ? forcedDirs
-      : (saved || MODS.manifest.mods.filter(m => m.defaultOn).map(m => m.dir));
-    const list = MODS.manifest.mods
-      .map(m => ({ dir: m.dir, priority: m.priority | 0,
-        enabled: want.includes(m.dir) }))
-      .filter(m => m.enabled);
-    const rt = ModEngine.ModRuntime.loadRegistered(list, reg);
-    if (!rt.placeable.length) {
-      MODS.err = '已启用模组中没有可摆放物体';
-      return;
-    }
+/* 模组自动发现: 服务器 /mods/list.json 动态枚举(含 mod.js 的子目录);
+ * file:// 兜底可选 mods/_dirs.js 定义 window.MODS_DIRS; 无清单=无模组 */
+async function _modsDiscover() {
+  let dirs = null;
+  for (const p of ['mods/list.json', '/mods/list.json', '../mods/list.json']) {
+    try {
+      const r = await fetch(p, { cache: 'no-cache' });
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j && Array.isArray(j.dirs)) { dirs = j.dirs; break; }
+    } catch (e) {}
+  }
+  if (!dirs && typeof document !== 'undefined') {
+    try {
+      await new Promise(res => {
+        const s = document.createElement('script');
+        s.src = 'mods/_dirs.js';
+        s.onload = res; s.onerror = () => {
+          console.warn('[mods] 自动发现: list.json 不可达, _dirs.js 也未找到'
+            + '(file:// 离线兜底缺失)');
+          res();
+        };
+        document.head.appendChild(s);
+      });
+      if (Array.isArray(window.MODS_DIRS)) dirs = window.MODS_DIRS;
+    } catch (e) {}
+  }
+  if (dirs && dirs.length) {
+    const loaded = await ModEngine.loadModScripts(dirs);
+    const okN = loaded.filter(Boolean).length;
+    console.log('[mods] 自动发现: ' + okN + '/' + dirs.length
+      + ' 个模组脚本已装载' + (okN < dirs.length
+        ? ' (失败: ' + loaded.filter(x => !x).join(',') + ')' : ''));
+  } else if (!dirs) {
+    console.warn('[mods] 自动发现失败: 无可用目录清单'
+      + '(服务器 /mods/list.json 或 file:// 的 mods/_dirs.js 均不可用)');
+  }
+}
+
+function _modsBoot(forcedDirs) {
+  MODS.err = null; MODS.errors = []; MODS.notices = [];
+  if (typeof ModEngine === 'undefined') {
+    MODS.err = 'mod_engine.js 未加载'; return;
+  }
+  /* Core: 全部可被模组覆盖的底层逻辑集中于此(补丁管线目标)。
+   * 每次装配强制从零重建 —— 丢弃旧 config/数组/补丁引用, 防跨次叠加 */
+  window.Core = {};
+  const C = window.Core;
+  window.Game = window.Game || Game;   // 模组可补丁 Game.prototype
+  C.config = Object.assign({ boardSize: 10, cell: 36,
+    terrain: { grid: 4, minLand: 20, minSea: 20 } }, C.config);
+  C.rules = { layers: {}, overlap: { sameLayer: [] }, preview: {}, vars: {} };
+  C.objects = [];
+  C.canPlace = _builtinCanPlace;
+  C.layerOf = _builtinObjLayer;
+  C.genTerrain = _builtinGenTerrain;
+  C.flySpawn = null; C.flyWander = null; C.flyHit = null;
+  C.hookUpdate = []; C.hookOnShot = []; C.hookEvaluate = [];
+  C.observeResult = []; C.__patched = new Set();
+  /* 热重应用防残留: 撤销上一轮 game 原型补丁, 恢复底层基线 */
+  const backup = MODS._protoBackup || {};
+  for (const [p, orig] of Object.entries(backup))
+    ModEngine.setPath(Game.prototype, p, orig, null);
+  MODS._protoBackup = {};
+  C.__protoBackup = MODS._protoBackup;
+  const reg = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
+  MODS.manifest = { mods: Object.keys(reg).map(id => ({ dir: id })) };
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('seawarMods2') || 'null'); }
+  catch (e) {}
+  if (!Array.isArray(saved))
+    saved = Object.keys(reg)
+      .filter(id => reg[id].meta && reg[id].meta.defaultOn);
+  const want = Array.isArray(forcedDirs) ? forcedDirs : saved;
+  const res = ModEngine.resolveOrder(want, reg);
+  MODS.errors = res.errors.slice(); MODS.notices = res.notices.slice();
+  if (res.errors.length) {
+    MODS.err = '模组解析失败: ' + res.errors.join('; ');
+  } else {
+    const r2 = ModEngine.applyMods(res.order, reg, C, window.Game);
+    MODS.errors = MODS.errors.concat(r2.errors);
+    if (r2.errors.length) MODS.err = r2.errors.join('; ');
+  }
+  /* 判定未被补丁时: 用合并后的声明式规则合成默认实现 */
+  if (!C.__patched.has('canPlace'))
+    C.canPlace = (objs, o, r, c, t) =>
+      ModEngine.canPlaceMod(objs, o, r, c, t, C.rules, C.rules.vars || {});
+  if (!C.__patched.has('layerOf'))
+    C.layerOf = (objs, o, t) => {
+      const L = ModEngine.computeLayersRules(objs, t, C.rules,
+        C.rules.vars || {});
+      return L && L.get(o) === 'upper' ? 'upper' : 'lower';
+    };
+  /* 物体: 只来自模组(无模组=空内容, 不回退内置) */
+  {
+    const src = C.objects.filter(d => d.placeable !== false);
     OBJECTS.length = 0;   // const 数组: 替换内容(引用不变)
-    for (const d of rt.placeable)
+    for (const d of src)
       OBJECTS.push({ key: d.key, name: d.label, cells: d.cells,
         _adj: d.adj, img: d.img });
-    MODS.rt = rt;
-    MODS.list = rt.modDirs.slice();
-    MODS.hash = _modsHash(MODS.list);
-    try { _modsBarRender(); } catch (e) {}   // 左上角已启用模组图标
-    if (typeof window !== 'undefined' && window.game && window.game.setStatus)
-      window.game.setStatus('已启用模组: ' + MODS.list.join(', '));
-  } catch (e) {
-    MODS.err = '模组加载异常: ' + (e && e.message || e);
-    /* 模组加载失败: 回退内置规则 */
   }
+  /* 底层配置覆盖(棋盘尺寸/格子像素) —— 在 Game 实例化前生效 */
+  A_BOARD = (C.config.boardSize | 0) || 10;
+  CELL = (C.config.cell | 0) || 36;
+  MODS.list = res.order;
+  MODS.hash = _modsHash(MODS.list);
+  MODS.enabledFly = !!(C.flySpawn || C.flyWander || C.hookOnShot.length);
+  try { _modsBarRender(); } catch (e) {}   // 左上角已启用模组图标
+  /* ============ 完整 UI 复位(防模组切换残留) ============ */
+  _resetUIForMods(C);
+}
+
+/* ============ UI 完整复位函数 ============
+ * 模组热应用后调用: 恢复背景色、按钮显隐、canvas 尺寸、dock、shipbar、
+ * 玩家面板、标题栏等所有可能被模组补丁修改的 UI 状态。 */
+function _resetUIForMods(C) {
+  const cfg = C && C.config || {};
+  const boardSize = (cfg.boardSize | 0) || 10;
+  const cell = (cfg.cell | 0) || 36;
+  const empty = !OBJECTS.length;
+
+  /* 1. 画布尺寸 */
+  const mc = $('mineC');
+  if (mc) { mc.width = boardSize * cell; mc.height = boardSize * cell; }
+
+  /* 2. 背景色恢复默认(绿色系) */
+  document.body.style.background = '';
+  const app = $('app');
+  if (app) app.style.background = '';
+
+  /* 3. 大厅按钮显隐(空内容门控) */
+  for (const id of ['btnJoin', 'btnLanJoin', 'btnAi', 'btnHs', 'hsCount']) {
+    const el = $(id);
+    if (el) el.style.display = empty ? 'none' : '';
+  }
+
+  /* 4. 船坞区(shipbar)重置: 确认部署按钮状态、显隐 */
+  const sb = $('shipbar');
+  if (sb) {
+    sb.classList.add('hidden');   // 默认隐藏, 游戏阶段由 _show 控制
+    const cb = $('confirmBtn');
+    if (cb) { cb.disabled = true; cb.textContent = '确认部署'; }
+  }
+
+  /* 5. 物体坞: 清空重建(防残留图标) */
+  _rebuildDock();
+
+  /* 6. 玩家面板/标题栏重置 */
+  _setText('mineTitle', '我的地图(部署/对方攻击记录)');
+  _setText('roomNo', '');
+  _setText('names', '');
+  _setText('myInfo', '');
+
+  /* 7. 状态栏提示 */
+  if (window.game && window.game.setStatus)
+    window.game.setStatus(empty
+      ? '未启用任何模组: 点击"模组"装配后再开始'
+      : '已启用模组: ' + (MODS.list || []).join(', '));
+
+  /* 8. 清除可能残留的对局覆盖层/动画层 */
+  for (const id of ['mineC', 'hsOv', 'roleDlg', 'modsPanel']) {
+    const el = $(id);
+    if (el) {
+      if (id === 'mineC') continue; // 保留画布
+      el.style.display = 'none';
+    }
+  }
+}
+
+/* 重建物体坞: 清空旧画布并按当前 OBJECTS 重建 */
+function _rebuildDock() {
+  const wrap = $('dockWrap');
+  if (!wrap) return;
+  // 只清旧 dock 画布; rotZone/mirZone/confirmBtn 是静态结构保留
+  for (const c of [...wrap.querySelectorAll('canvas')]) c.remove();
+  if (!window.game) return; // Game 实例未创建时跳过
+  window.game._buildDock();
+}
+
+/* 管理器"应用": 不刷新页面, 热重建 Core 与游戏实例(对局中拒绝) */
+function _modsHotApply(order) {
+  try {
+    if (typeof window === 'undefined' || !window.Game) return ['页面未就绪'];
+    if (window.game && window.game.phase !== 'menu')
+      return ['请先退出对局/房间后再应用模组'];
+    _modsBoot(order);
+    loadImgs(() => { window.game = new Game(); });   // 重载图片+重建实例
+    return MODS.errors || [];
+  } catch (e) { return [String(e && e.message || e)]; }
 }
 
 function transformCells(base, rot, mirror) {
@@ -281,14 +431,20 @@ function layerConflictCells(objs, layers) {
 }
 /* 兼容封装: 单物体层查询(躲避/绘制 z-order/调试面板用) */
 function objLayer(objs, o, terrain) {
-  if (MODS.rt) return MODS.rt.layerOf(objs, o, terrain);
+  return Core.layerOf(objs, o, terrain);   // 走 Core(模组可覆盖/wrap)
+}
+/* 内置层查询(模组未覆盖时的兜底实现) */
+function _builtinObjLayer(objs, o, terrain) {
   const layers = computeLayers(objs, terrain);
   const l = layers && layers.get(o);
   return l === 'upper' ? 'upper' : 'lower';
 }
 
 function canPlace(objs, obj, r, c, terrain) {
-  if (MODS.rt) return MODS.rt.canPlace(objs, obj, r, c, terrain);
+  return Core.canPlace(objs, obj, r, c, terrain);   // 走 Core(模组可覆盖/wrap)
+}
+/* 内置摆放判定(模组未覆盖时的兜底实现) */
+function _builtinCanPlace(objs, obj, r, c, terrain) {
   const cells = obj.cellsAt(r, c);
   if (cells.some(([rr, cc]) => rr < 0 || rr >= A_BOARD
       || cc < 0 || cc >= A_BOARD)) return false;
@@ -404,8 +560,14 @@ function _canPlaceAll(terrain) {
 }
 
 function genTerrain() {
+  return Core.genTerrain();   // 走 Core(模组可覆盖/wrap)
+}
+/* 内置地形生成(模组未覆盖时的兜底实现): 噪声陆海, 陆/海最大块达标 */
+function _builtinGenTerrain() {
   for (let t = 0; t < 200; t++) {
-    const G = 4, step = A_BOARD / (G - 1), g = [];
+    const TC = (typeof Core !== 'undefined'
+      && Core.config && Core.config.terrain) || {};
+    const G = TC.grid || 4, step = A_BOARD / (G - 1), g = [];
     for (let i = 0; i < G * G; i++) g.push(Math.random());
     const val = (r, c) => {
       const gi = r / step, gj = c / step;
@@ -422,7 +584,8 @@ function genTerrain() {
       t2.push([]);
       for (let c = 0; c < A_BOARD; c++) t2[r].push(val(r, c) >= 0.5);
     }
-    if (largestBlock(t2, true) >= 20 && largestBlock(t2, false) >= 20
+    if (largestBlock(t2, true) >= (TC.minLand || 20)
+        && largestBlock(t2, false) >= (TC.minSea || 20)
         && _canPlaceAll(t2)) return t2;
   }
   return [...Array(A_BOARD)].map((_, r) =>
@@ -710,97 +873,16 @@ class Game {
   }
 
   /* ---------- 模组管理器: 图标/名称/详情 + 勾选启用 ---------- */
-  _openMods() {
-    let p = $('modsPanel');
-    if (!p) {
-      p = document.createElement('div'); p.id = 'modsPanel';
-      p.style.cssText = 'position:fixed;right:12px;top:12px;z-index:500;'
-        + 'background:rgba(24,28,34,.96);color:#dfe;padding:12px;'
-        + 'border-radius:8px;min-width:340px;max-height:70vh;overflow:auto;'
-        + 'box-shadow:0 4px 14px rgba(0,0,0,.5);font-size:13px;';
-      document.body.appendChild(p);
-    }
-    const man = (MODS.manifest && MODS.manifest.mods) || [];
-    const saved = JSON.parse(localStorage.getItem('seawarMods') || 'null');
-    p.innerHTML = '<b>模组管理</b>'
-      + '<button id="modsClose" style="float:right">x</button>'
-      + '<div style="font-size:11px;color:#9ab;margin:4px 0">'
-      + '当前哈希: ' + (MODS.hash || '-') + '(房间内以主机/服务器为准)<br>'
-      + (MODS.err
-        ? '<span style="color:#f87">模组未加载: ' + MODS.err + '</span><br>'
-        : '')
-      + '按 index.json 优先级装配; 勾选后点保存, 刷新页面生效</div>';
-    if (!man.length) {
-      const tip = document.createElement('div');
-      tip.style.cssText = 'color:#f87;font-size:12px;margin:8px 0;';
-      tip.textContent = '没有可显示的模组: ' + (MODS.err
-        || 'index.json 的 mods 列表为空');
-      p.appendChild(tip);
-    }
-    for (const m of man) {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;gap:8px;align-items:center;margin:6px 0;'
-        + 'background:rgba(255,255,255,.04);padding:6px;border-radius:6px;';
-      // 封面: icon.png; 无图/加载失败 -> 纯黑
-      const icon = document.createElement('div');
-      icon.style.cssText = 'width:44px;height:44px;border-radius:4px;'
-        + 'background:#000;flex:none;overflow:hidden;'
-        + 'display:flex;align-items:center;justify-content:center;';
-      const info = document.createElement('div'); info.style.flex = '1';
-      info.innerHTML = '<b>' + m.dir + '</b>'
-        + '<div style="font-size:11px;color:#9ab">' + (m.desc || '') + '</div>'
-        + '<div class="mi" style="font-size:11px;color:#789">…</div>';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox'; cb.checked =
-        saved ? saved.includes(m.dir) : !!m.defaultOn;
-      cb.dataset.dir = m.dir; cb.className = 'modChk';
-      row.appendChild(icon); row.appendChild(info); row.appendChild(cb);
-      p.appendChild(row);
-      // 异步补 mod.json 的名称/详细信息 + icon.png(双候选路径, 失败保持纯黑)
-      (async () => {
-        const bases = ['mods/', '/mods/'];
-        for (const base of bases) {
-          try {
-            const mr = await fetch(base + m.dir + '/mod.json',
-              { cache: 'no-cache' });
-            if (!mr.ok) continue;
-            const meta = ModEngine.parseJsonc(await mr.text());
-            if (meta) {
-              info.querySelector('b').textContent =
-                (meta.name || m.dir) + '(优先级 ' + m.priority + ')';
-              info.querySelector('.mi').textContent =
-                (meta.desc || '') + ' [api' + (meta.apiVersion | 0) + ']';
-            }
-            break;
-          } catch (e) {}
-        }
-        const im = new Image();
-        im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
-        im.onload = () => {
-          if (im.naturalWidth) { icon.innerHTML = ''; icon.appendChild(im); }
-        };
-        im.onerror = () => {};   // 纯黑兜底
-        im.src = bases[0] + m.dir + '/icon.png';
-      })();
-    }
-    const save = document.createElement('button');
-    save.textContent = '保存';
-    save.onclick = () => {
-      const dirs = [...p.querySelectorAll('.modChk')]
-        .filter(c => c.checked).map(c => c.dataset.dir);
-      localStorage.setItem('seawarMods', JSON.stringify(dirs));
-      save.textContent = '已保存, 刷新页面生效';
-    };
-    p.appendChild(save);
-    p.querySelector('#modsClose').onclick = () => { p.style.display = 'none'; };
-    p.style.display = 'block';
-  }
+  /* ---------- 模组管理器: 整页 UI(引擎内置) ---------- */
+  _openMods() { ModEngine.managerUI(_modsHotApply); }
 
   /* ---------- 物体坞(真拖拽: pointerdown 抓取 + 指针捕获) ---------- */
   _buildDock() {
     const wrap = $('dockWrap');
     this._dockIcons = [];
     if (!wrap) return;
+    // 只清旧 dock 画布; dockWrap 内的 rotZone/mirZone/confirmBtn 是静态结构必须保留
+    for (const c of [...wrap.querySelectorAll('canvas')]) c.remove();
     for (const d of OBJECTS) {
       const cv = document.createElement('canvas');
       cv.width = 3 * 26; cv.height = 3 * 26;   // 3x3: 旋转后 3 格高不裁切
@@ -1766,15 +1848,15 @@ class Game {
         .map(([dr, dc]) => [r + dr, c + dc]);
       // 模组模式: 红白格走引擎单一真源(悬空='all' 全红; 否则仅冲突格红)
       let modBad = null;
-      if (MODS.rt) {
+      if (Core.rules && Object.keys(Core.rules.layers).length) {
         const or0 = o.r, oc0 = o.c, op0 = o.placed;
         o.r = r; o.c = c; o.placed = true;
         try {
           const view = this.myObjs.includes(o)
             ? this.myObjs : this.myObjs.concat([o]);
           const L = ModEngine.computeLayersRules(view, this.terrain,
-            MODS.rt.rules, MODS.rt.rules.vars);
-          modBad = L ? ModEngine.conflictCellsRules(view, L, MODS.rt.rules)
+            Core.rules, Core.rules.vars);
+          modBad = L ? ModEngine.conflictCellsRules(view, L, Core.rules)
             : 'all';
         } finally { o.r = or0; o.c = oc0; o.placed = op0; }
       }
@@ -2223,10 +2305,12 @@ class Game {
 
   /* 苍蝇: 开局随机位置 + 每回合向四方向随机游走一格(不出边界) */
   _flySpawn() {
+    if (Core.flySpawn) return Core.flySpawn(this);   // 模组可覆盖
     return { r: Math.floor(Math.random() * A_BOARD),
              c: Math.floor(Math.random() * A_BOARD) };
   }
   _wanderFly(pos) {
+    if (Core.flyWander) return Core.flyWander(pos, this);   // 模组可覆盖
     if (!pos) return pos;
     const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]]
       .map(([dr, dc]) => [pos.r + dr, pos.c + dc])
@@ -2884,8 +2968,9 @@ class Game {
 
   _incomingMoveNow(shooter, r, c) {
     // 苍蝇(P2P/Mesh 自判): 打中我方苍蝇 -> 我立即被击杀(不管其他物体)
-    if (this.flyOn && this.myFly && r === this.myFly.r
-        && c === this.myFly.c) {
+    if (this.flyOn && this.myFly && (Core.flyHit
+        ? !!Core.flyHit({ r, c }, this.myFly, this)
+        : (r === this.myFly.r && c === this.myFly.c))) {
       this.enemyMoves[r + ',' + c] = 'hit';
       this.setStatus('你的苍蝇被打中，阵亡！');
       this.drawAll();
@@ -3135,8 +3220,9 @@ class Game {
       if (alt) [r, c] = alt;
     }
     // 苍蝇机制: AI 打中我方苍蝇 -> 我立即被击杀(不管其他物体)
-    if (this.flyOn && this.myFly && r === this.myFly.r
-        && c === this.myFly.c) {
+    if (this.flyOn && this.myFly && (Core.flyHit
+        ? !!Core.flyHit({ r, c }, this.myFly, this)
+        : (r === this.myFly.r && c === this.myFly.c))) {
       this.enemyMoves[r + ',' + c] = 'hit';
       this.setStatus('你的苍蝇被打中！');
       this._endGame('你的苍蝇被打中，你被 AI 击杀…');
@@ -3197,6 +3283,8 @@ class Game {
       return;
     }
     if (obj.t === 'result') {
+      if (Core.observeResult.length)
+        ModEngine.runChain(Core.observeResult, { res: obj, game: this });
       // P2P/Mesh: 每炮结算后己方苍蝇游走一格(刷新我方海图)
       if (this.flyOn && this.myFly && this.tp && this.tp.kind !== 'ws') {
         this.myFly = this._wanderFly(this.myFly);
@@ -3217,7 +3305,8 @@ if (typeof window !== 'undefined') {
   window.HB = window.HB || {};   // net.js 在前面已加载并赋值
   window.addEventListener('DOMContentLoaded', async () => {
     document.title += ' ' + GAME_VER;   // 标签页常显版本, 部署核对用
-    _modsLoad();   // 模组加载(同步, 失败回退内置)
+    await _modsDiscover();   // 自动发现并装载 mods/ 下全部模组
+    _modsBoot();   // 模组装配(Core 补丁管线)
     loadImgs(() => { window.game = new Game(); });
   });
 } else {

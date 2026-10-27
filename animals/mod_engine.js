@@ -275,98 +275,361 @@ function runHookFn(hooksList, fnName, ctx) {
     return null;
 }
 
-/* ---------- 装配共用: 物品追加 + 规则深合并 + 钩子注册 ---------- */
-function mergeEntry(rt, dir, defs, rules, hooksApi) {
-    for (const d of defs)
-        if (!rt.defs.some(x => x.key === d.key)) rt.defs.push(d);
-    if (rules) {
-        if (rules.layers) Object.assign(rt.rules.layers, rules.layers);
-        if (rules.overlap) {
-            if (rules.overlap.sameLayer)
-                rt.rules.overlap.sameLayer = rt.rules.overlap.sameLayer
-                    .concat(rules.overlap.sameLayer);
-            if (rules.overlap.crossLayer)
-                rt.rules.overlap.crossLayer = (rt.rules.overlap.crossLayer || [])
-                    .concat(rules.overlap.crossLayer);
+/* ---------- v2: 依赖解析(缺失/循环报错, 顺序违例自动拓扑修正) ----------
+ * order: 用户排好的加载顺序(先加载在前 = 低优先级在前, 可被后者覆盖) */
+function resolveOrder(want, reg) {
+    const errors = [], notices = [];
+    const inList = new Set(want || []);
+    const seen = new Set();
+    const nameOf = id => (reg[id] && reg[id].meta && reg[id].meta.name) || id;
+    const visit = (id, chain) => {
+        if (chain.includes(id)) {
+            errors.push('循环依赖: ' + chain.concat(id).join(' -> '));
+            return;
         }
-        if (rules.preview) Object.assign(rt.rules.preview, rules.preview);
-        if (rules.vars) Object.assign(rt.rules.vars, rules.vars);
-        if (rules.fly) rt.flyCfg = Object.assign(rt.flyCfg || {}, rules.fly);
+        if (seen.has(id)) return;
+        seen.add(id);
+        const def = reg && reg[id];
+        if (!def) { errors.push('模组不存在: ' + id); return; }
+        for (const r of def.requires || []) {
+            if (!reg[r]) errors.push(nameOf(id)
+                + ' 要求前置模组 "' + r + '", 但该模组不存在');
+            else if (!inList.has(r)) errors.push(nameOf(id)
+                + ' 要求前置模组 "' + r + '", 但其未加载');
+            visit(r, chain.concat(id));
+        }
+    };
+    for (const id of want || []) visit(id, []);
+    // 稳定拓扑: 前置必须排在依赖之前(尽量保持用户相对顺序)
+    const order = (want || []).slice();
+    if (!errors.length) {
+        let moved = true, guard = 0;
+        while (moved && guard++ < 100) {
+            moved = false;
+            for (let i = 0; i < order.length; i++) {
+                for (const r of (reg[order[i]].requires) || []) {
+                    const j = order.indexOf(r);
+                    if (j > i) {
+                        const dep = order[i];
+                        order.splice(j, 1);
+                        order.splice(i, 0, r);
+                        notices.push('已自动调整顺序: "' + nameOf(r)
+                            + '" 需先于 "' + nameOf(dep) + '" 加载');
+                        moved = true;
+                        break;
+                    }
+                }
+                if (moved) break;
+            }
+        }
     }
-    if (hooksApi) rt.hooks.push({ dir, api: hooksApi });
-    rt.modDirs.push(dir);
-}
-function newRt() {
-    return {
-        defs: [],                 // 全部物品定义(含不可摆放物)
-        rules: { layers: {}, overlap: { sameLayer: [] }, preview: {}, vars: {} },
-        hooks: [],                // [{dir, api}]
-        flyCfg: null,             // 任一模组声明的 fly 区
-        modDirs: [],
-    };
-}
-function finishRt(rt) {
-    rt.placeable = rt.defs.filter(d => d.placeable !== false);
-    rt.hasFly = !!rt.flyCfg || !!rt.hooks.some(h => h.api.update || h.api.onShot);
-    rt.canPlace = (objs, obj, r, c, terrain) =>
-        canPlaceMod(objs, obj, r, c, terrain, rt.rules, rt.rules.vars);
-    rt.layerOf = (objs, o, terrain) => {
-        const layers = computeLayersRules(objs, terrain, rt.rules, rt.rules.vars);
-        const l = layers && layers.get(o);
-        return l === 'upper' ? 'upper' : 'lower';
-    };
-    rt.runUpdate = ctx => runHookFn(rt.hooks, 'update', ctx);
-    rt.runOnShot = ctx => runHookFn(rt.hooks, 'onShot', ctx);
-    rt.runEvaluate = ctx => runHookFn(rt.hooks, 'evaluate', ctx);
-    return rt;
+    return { order, errors, notices };
 }
 
-/* ---------- ModRuntime: 多模组按优先级装配 ---------- */
-const ModRuntime = {
-    /* fetch 版(HTTP 部署): loader(dir, file) -> Promise<string> */
-    async load(list, loader) {
-        const rt = newRt();
-        for (const m of (list || []).slice().sort((a, b) =>
-            (a.priority | 0) - (b.priority | 0))) {
-            const dir = m.dir;
-            try {
-                const meta = parseJsonc(await loader(dir, 'mod.json'));
-                if (!meta) continue;
-                let defs = [];
-                if (meta.entries && meta.entries.items) {
-                    const items = parseJsonc(await loader(dir, meta.entries.items));
-                    if (items) defs = buildDefs(items, 'mods/' + dir);
+/* ---------- v2: 路径设值(wrap 支持) ----------
+ * val = { wrap: fn(prev) } -> 用 prev(原实现) 生成最终实现;
+ * val 其他 -> 直接替换。patched: 记录被补丁覆盖的路径集合(可空) */
+function setPath(obj, path, val, patched) {
+    const parts = String(path).split('.');
+    let o = obj;
+    for (let i = 0; i < parts.length - 1; i++) {
+        if (o[parts[i]] == null || typeof o[parts[i]] !== 'object')
+            o[parts[i]] = {};
+        o = o[parts[i]];
+    }
+    const last = parts[parts.length - 1];
+    const prev = o[last];
+    if (val && typeof val === 'object' && typeof val.wrap === 'function') {
+        if (typeof prev !== 'function')
+            throw new Error('wrap 补丁目标不是函数: ' + path);
+        o[last] = val.wrap(prev);
+    } else o[last] = val;
+    if (patched) patched.add(path);
+}
+function deepMerge(dst, src) {
+    for (const k of Object.keys(src || {})) {
+        if (src[k] && typeof src[k] === 'object' && !Array.isArray(src[k])
+            && dst[k] && typeof dst[k] === 'object' && !Array.isArray(dst[k]))
+            deepMerge(dst[k], src[k]);
+        else dst[k] = src[k];
+    }
+}
+
+/* ---------- v2: 模组装配(按加载顺序应用到 Core) ----------
+ * def = { meta, requires, config, objects, rules, patches, hooks, observe }
+ * patches: { '路径': 值 | {wrap: fn(prev)} }
+ *   - 路径以 'game.' 开头 -> 作用于 Game.prototype(仅客户端, 可覆盖任意方法);
+ *   - 其余 -> 作用于 Core(canPlace/genTerrain/config.* 等最底层逻辑)。
+ * hooks: { update(ctx), onShot(ctx), evaluate(ctx) }  链式判定钩子
+ * observe: { result(res, game) }                      每炮结算观察链 */
+function applyMods(order, reg, C, Game) {
+    const errors = [];
+    for (const id of order) {
+        const def = reg && reg[id];
+        if (!def) continue;
+        try {
+            if (def.config) deepMerge(C.config, def.config);
+            if (def.objects)
+                for (const d of buildDefs({ items: def.objects }, 'mods/' + id))
+                    if (!C.objects.some(x => x.key === d.key)) C.objects.push(d);
+            if (def.rules) {
+                const R = def.rules;
+                if (R.layers) Object.assign(C.rules.layers, R.layers);
+                if (R.overlap && R.overlap.sameLayer)
+                    C.rules.overlap.sameLayer = C.rules.overlap.sameLayer
+                        .concat(R.overlap.sameLayer);
+                if (R.overlap && R.overlap.crossLayer)
+                    C.rules.overlap.crossLayer = (C.rules.overlap.crossLayer || [])
+                        .concat(R.overlap.crossLayer);
+                if (R.preview) Object.assign(C.rules.preview, R.preview);
+                if (R.vars) Object.assign(C.rules.vars, R.vars);
+                if (R.fly) C.flyCfg = Object.assign(C.flyCfg || {}, R.fly);
+            }
+            const gp = [];
+            for (const [p, v] of Object.entries(def.patches || {})) {
+                if (p.startsWith('game.')) gp.push([p.slice(5), v]);
+                else setPath(C, p, v, C.__patched);
+            }
+            if (Game && gp.length)
+                for (const [p, v] of gp) {
+                    // 首次覆盖前备份原实现(热重应用时可彻底还原, 防残留)
+                    if (C.__protoBackup && !(p in C.__protoBackup)) {
+                        let o = Game.prototype;
+                        for (const k of p.split('.')) o = o ? o[k] : undefined;
+                        C.__protoBackup[p] = o;
+                    }
+                    setPath(Game.prototype, p, v, null);
                 }
-                let rules = null;
-                if (meta.entries && meta.entries.rules) {
-                    rules = parseJsonc(await loader(dir, meta.entries.rules));
-                }
-                let hooks = null;
-                if (meta.entries && meta.entries.hooks) {
-                    try {
-                        hooks = compileHooks(await loader(dir, meta.entries.hooks));
-                    } catch (e) { hooks = null; }
-                }
-                mergeEntry(rt, dir, defs, rules, hooks);
-            } catch (e) { /* 单模组加载失败: 跳过 */ }
+            if (def.hooks) {
+                if (def.hooks.update) C.hookUpdate.push(def.hooks.update);
+                if (def.hooks.onShot) C.hookOnShot.push(def.hooks.onShot);
+                if (def.hooks.evaluate) C.hookEvaluate.push(def.hooks.evaluate);
+            }
+            if (def.observe && def.observe.result)
+                C.observeResult.push(def.observe.result);
+        } catch (e) {
+            errors.push(id + ' 应用失败: ' + (e && e.message || e));
         }
-        return finishRt(rt);
-    },
-    /* 注册表版(file:// 双击即用, 同步, 离线可用):
-     * 各模组以 <script src="mods/<dir>/mod.js"> 自注册到 MODS_REG */
-    loadRegistered(list, reg) {
-        const rt = newRt();
-        for (const m of (list || []).slice().sort((a, b) =>
-            (a.priority | 0) - (b.priority | 0))) {
-            const data = reg && reg[m.dir];
-            if (!data) continue;   // 未注册(缺 mod.js 或未勾选)
-            mergeEntry(rt, m.dir,
-                buildDefs(data.items || {}, 'mods/' + m.dir),
-                data.rules || null, data.hooks || null);
+    }
+    return { errors };
+}
+
+/* 链式钩子运行: update 用(全部执行, 返回最后非空结果) */
+function runChain(list, ctx) {
+    let out = null;
+    for (const fn of list || []) {
+        try { const r = fn(ctx); if (r) out = r; } catch (e) {}
+    }
+    return out;
+}
+/* 链式判定: onShot/evaluate 用(第一个命中/拒绝结果短路返回) */
+function firstHit(list, ctx) {
+    for (const fn of list || []) {
+        try { const r = fn(ctx); if (r && (r.hit || r.ok === false)) return r; }
+        catch (e) {}
+    }
+    return null;
+}
+
+/* 右上角弹窗提示(3 秒自动消失, 可点叉关闭) */
+function modsToast(lines) {
+    if (typeof document === 'undefined') return;
+    const t = document.createElement('div');
+    t.style.cssText = 'position:fixed;right:14px;top:14px;z-index:950;'
+        + 'background:rgba(24,28,34,.97);color:#dfe;padding:10px 34px 10px 14px;'
+        + 'border:1px solid #c96;border-radius:6px;font-size:13px;'
+        + 'box-shadow:0 4px 14px rgba(0,0,0,.5);max-width:360px;';
+    t.innerHTML = (lines || []).map(l => '⚠ ' + l).join('<br>')
+        + '<button style="position:absolute;right:6px;top:4px;background:none;'
+        + 'border:0;color:#9ab;font-size:15px;cursor:pointer">✕</button>';
+    t.querySelector('button').onclick = () => t.remove();
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 3000);
+}
+
+/* ---------- v2: 整页模组管理器 ----------
+ * 全屏覆盖页面: 左=未加载(双击移右), 右=已加载(↑↓/方向键调优先级,
+ * 上=先加载=低优先级可被覆盖), 应用=依赖校验通过则保存并刷新页面 */
+function managerUI(onApply) {
+    if (typeof document === 'undefined') return null;
+    const reg = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
+    const ids = Object.keys(reg);
+    let saved = null;
+    try {
+        saved = JSON.parse(localStorage.getItem('seawarMods2') || 'null');
+    } catch (e) {}
+    if (!Array.isArray(saved))
+        saved = ids.filter(id => reg[id].meta && reg[id].meta.defaultOn);
+    let right = saved.filter(id => reg[id]);
+    const app = document.getElementById('app');
+    if (app) app.style.display = 'none';
+    const ov = document.createElement('div');
+    ov.id = 'modMgr';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:900;background:#141821;'
+        + 'color:#dfe;display:flex;flex-direction:column;font-size:14px;';
+    ov.innerHTML = '<div style="display:flex;align-items:center;gap:12px;'
+        + 'padding:14px 20px;border-bottom:1px solid #2a3242;flex-wrap:wrap;">'
+        + '<b style="font-size:18px">模组管理器</b>'
+        + '<span style="color:#9ab;font-size:12px">左侧双击启用 | 右侧上=先加载'
+        + '(低优先级,可被覆盖) 下=后加载(高优先级,覆盖前者) | 点选后 ↑↓ 方向键调整'
+        + '</span>'
+        + '<button id="mmBack" style="margin-left:auto;background:#556;color:#fff;'
+        + 'border:0;border-radius:4px;padding:8px 16px;cursor:pointer">返回</button>'
+        + '</div><div id="mmBody" style="flex:1;display:flex;gap:14px;'
+        + 'padding:14px 20px;min-height:0;"></div>'
+        + '<div style="padding:12px 20px;border-top:1px solid #2a3242;'
+        + 'display:flex;gap:14px;align-items:center;flex-wrap:wrap;">'
+        + '<button id="mmApply" style="background:#2d7a3a;color:#fff;border:0;'
+        + 'border-radius:4px;padding:10px 26px;font-size:15px;cursor:pointer">'
+        + '应用</button>'
+        + '<span style="color:#789;font-size:12px">应用成功后立即生效(不刷新页面)</span>'
+        + '<div id="mmMsg" style="font-size:13px;flex:1;min-width:200px"></div></div>';
+    document.body.appendChild(ov);
+    const body = ov.querySelector('#mmBody'), msg = ov.querySelector('#mmMsg');
+    const mkPane = (title, el) => {
+        const w = document.createElement('div');
+        w.style.cssText = 'flex:1;display:flex;flex-direction:column;min-width:0;';
+        const h = document.createElement('div');
+        h.textContent = title;
+        h.style.cssText = 'color:#9ab;font-size:13px;margin-bottom:8px;';
+        w.appendChild(h); w.appendChild(el);
+        body.appendChild(w);
+    };
+    const left = document.createElement('div'), rightEl = document.createElement('div');
+    for (const el of [left, rightEl])
+        el.style.cssText = 'flex:1;overflow:auto;background:#0f131b;'
+            + 'border:1px solid #2a3242;border-radius:8px;padding:8px;';
+    mkPane('未加载模组（双击移到右侧启用）', left);
+    mkPane('已加载模组（从上到下 = 加载顺序）', rightEl);
+    const icon = (id, size) => {
+        const d = document.createElement('div');
+        d.style.cssText = 'width:' + size + 'px;height:' + size + 'px;flex:none;'
+            + 'border-radius:4px;overflow:hidden;display:flex;'
+            + 'align-items:center;justify-content:center;';
+        const im = new Image();
+        im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+        im.onload = () => { if (im.naturalWidth) d.appendChild(im); };
+        im.onerror = () => { d.style.background = '#000'; };   // 无 icon.png: 纯黑
+        const def = reg[id];
+        im.src = (def.meta && def.meta.icon)
+            ? 'mods/' + id + '/' + def.meta.icon
+            : 'mods/' + id + '/icon.png';
+        d.appendChild(im);
+        return d;
+    };
+    const mkRow = (id, idx) => {
+        const def = reg[id];
+        const row = document.createElement('div');
+        row.dataset.id = id; row.tabIndex = 0;
+        row.style.cssText = 'display:flex;gap:10px;align-items:center;margin:6px 0;'
+            + 'padding:8px;background:#1a2030;border-radius:6px;cursor:pointer;'
+            + 'outline:none;';
+        row.onfocus = () => { row.style.background = '#232c40'; };
+        row.onblur = () => { row.style.background = '#1a2030'; };
+        if (idx !== undefined) {
+            const n = document.createElement('div');
+            n.textContent = String(idx + 1);
+            n.style.cssText = 'width:22px;text-align:center;color:#7c7;'
+                + 'font-weight:bold;flex:none;';
+            row.appendChild(n);
         }
-        return finishRt(rt);
-    },
-};
+        row.appendChild(icon(id, 44));
+        const info = document.createElement('div');
+        info.style.cssText = 'flex:1;min-width:0;';
+        const req = (def.requires || []).length
+            ? ' <span style="color:#c96;font-size:11px">[需前置: '
+                + def.requires.join(', ') + ']</span>' : '';
+        info.innerHTML = '<b>' + (def.meta && def.meta.name || id) + '</b>' + req
+            + '<div style="font-size:12px;color:#9ab;white-space:normal">'
+            + (def.meta && def.meta.desc || '') + '</div>';
+        row.appendChild(info);
+        return row;
+    };
+    const swap = (i, j) => { const t = right[i]; right[i] = right[j]; right[j] = t; };
+    const render = () => {
+        left.innerHTML = ''; rightEl.innerHTML = '';
+        for (const id of ids) if (!right.includes(id)) {
+            const row = mkRow(id);
+            row.ondblclick = () => { right.push(id); render(); };
+            left.appendChild(row);
+        }
+        right.forEach((id, i) => {
+            const row = mkRow(id, i);
+            row.ondblclick = () => { right.splice(i, 1); render(); };   // 双击移回左侧
+            const bs = 'width:30px;height:30px;flex:none;border:0;border-radius:4px;'
+                + 'background:#334;color:#dfe;cursor:pointer;font-size:15px;';
+            const up = document.createElement('button'), dn = document.createElement('button');
+            up.style.cssText = bs; dn.style.cssText = bs;
+            up.textContent = '↑'; dn.textContent = '↓';
+            up.disabled = i === 0; dn.disabled = i === right.length - 1;
+            up.onclick = () => { swap(i, i - 1); render(); };
+            dn.onclick = () => { swap(i, i + 1); render(); };
+            row.appendChild(up); row.appendChild(dn);
+            row.onkeydown = ev => {
+                if (ev.key === 'ArrowUp' && i > 0) {
+                    swap(i, i - 1); ev.preventDefault(); render();
+                }
+                if (ev.key === 'ArrowDown' && i < right.length - 1) {
+                    swap(i, i + 1); ev.preventDefault(); render();
+                }
+            };
+            rightEl.appendChild(row);
+        });
+    };
+    render();
+    ov.querySelector('#mmBack').onclick = () => {
+        ov.remove();
+        if (app) app.style.display = '';
+    };
+    ov.querySelector('#mmApply').onclick = () => {
+        const { order, errors, notices } = resolveOrder(right, reg);
+        msg.innerHTML = '';
+        if (errors.length) {
+            msg.innerHTML = '<span style="color:#f66">'
+                + errors.map(e => '✗ ' + e).join('<br>') + '</span>';
+            return;
+        }
+        localStorage.setItem('seawarMods2', JSON.stringify(order));
+        if (typeof onApply === 'function') {
+            const errs = onApply(order) || [];
+            if (errs.length) {
+                msg.innerHTML = '<span style="color:#f66">'
+                    + errs.map(e => '✗ ' + e).join('<br>') + '</span>';
+                return;
+            }
+            msg.innerHTML = '<span style="color:#7c7">✓ 模组已应用并立即生效</span>';
+            // 应用成功: 立即返回游戏; 有自动调整则右上角弹窗 3 秒(可点叉关闭)
+            setTimeout(() => {
+                ov.remove();
+                if (app) app.style.display = '';
+                if (notices.length) modsToast(notices);
+            }, 250);
+        } else {
+            setTimeout(() => location.reload(), 600);   // 无回调: 兜底刷新
+        }
+    };
+    return ov;
+}
+
+/* 动态装载各模组 mod.js(目录清单由自动发现提供; script 不受 CORS 限制,
+ * file:// 也可用)。每个目录依次尝试候选前缀, 全部失败返回 null。 */
+function loadModScripts(dirs, bases) {
+    const bs = bases || ['mods/', '/mods/', '../mods/'];
+    if (typeof document === 'undefined')
+        return Promise.resolve((dirs || []).slice());   // node: 调用方 require
+    return Promise.all((dirs || []).map(dir => new Promise(res => {
+        let i = 0;
+        const tryOne = () => {
+            if (i >= bs.length) return res(null);
+            const s = document.createElement('script');
+            s.src = bs[i] + dir + '/mod.js';
+            s.onload = () => res(dir);
+            s.onerror = () => { i++; tryOne(); };
+            document.head.appendChild(s);
+        };
+        tryOne();
+    })));
+}
 
 /* 模组自注册入口(mod.js 里调用; 兼容 window/global 双端) */
 function registerMod(dir, data) { global.MODS_REG[dir] = data; }
@@ -375,7 +638,9 @@ const ModEngine = {
     stripJsonc, parseJsonc, buildDefs, normShape,
     trainBalanced, treeRootsAt, fullyOn,
     evalPred, computeLayersRules, conflictCellsRules, canPlaceMod,
-    compileHooks, runHookFn, registerMod, ModRuntime,
+    compileHooks, runHookFn,
+    registerMod, resolveOrder, applyMods, setPath, deepMerge,
+    runChain, firstHit, managerUI, modsToast, loadModScripts,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = ModEngine;
 global.ModEngine = ModEngine;

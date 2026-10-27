@@ -16,23 +16,51 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-/* ===== 模组系统: require 各模组 mod.js 自注册, 同步装配(defaultOn) =====
- * mod.js 与 mods/index.js 均 UMD: node 下注册到 global, 与浏览器同源同数据 */
+/* ===== 模组系统 v2: require 各模组 mod.js 自注册 + 补丁管线装配 =====
+ * mod.js 与 mods/index.js 均 UMD: node 下注册到 global, 与浏览器同源同数据。
+ * 装配顺序 = resolveOrder(依赖拓扑) -> applyMods(补丁写进 Core)。 */
 let SRV_MODS = null;
 try {
     const ModEngine = require('./mod_engine.js');
-    require('./mods/index.js');
-    const man = global.MODS_MANIFEST || { mods: [] };
-    for (const m of man.mods) {
-        try { require(path.join(__dirname, 'mods', m.dir, 'mod.js')); }
-        catch (e) { console.log('[mods] ' + m.dir + ' 装载失败: ' + e.message); }
+    /* 清单无独立文件: 遍历 mods/ 目录 require 各 mod.js(自注册),
+     * 默认启用由各模组 meta.defaultOn 决定 —— 网页部署不依赖本地清单 */
+    const modsDir = path.join(__dirname, 'mods');
+    for (const ent of fs.readdirSync(modsDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;   // 跳过 _dirs.js 等根级文件
+        const dir = ent.name;
+        try { require(path.join(modsDir, dir, 'mod.js')); }
+        catch (e) { console.log('[mods] ' + dir + ' 装载失败: ' + e.message); }
     }
-    const list = man.mods.filter(m => m.defaultOn)
-        .map(m => ({ dir: m.dir, priority: m.priority | 0 }));
-    SRV_MODS = ModEngine.ModRuntime.loadRegistered(list, global.MODS_REG);
-    if (!SRV_MODS.placeable.length) {
-        console.log('[mods] 无可摆放物体, 用内置规则');
-        SRV_MODS = null;
+    const reg = global.MODS_REG = global.MODS_REG || {};
+    /* Core: 服务器侧可被模组覆盖的底层逻辑 */
+    const C = global.Core = global.Core || {};
+    C.config = Object.assign({ boardSize: 10,
+        terrain: { grid: 4, minLand: 20, minSea: 20 } }, C.config);
+    C.rules = { layers: {}, overlap: { sameLayer: [] }, preview: {}, vars: {} };
+    C.objects = [];
+    C.flySpawn = null; C.flyWander = null; C.flyHit = null;
+    C.hookOnShot = []; C.__patched = new Set();
+    const want = Object.keys(reg)
+        .filter(id => reg[id].meta && reg[id].meta.defaultOn);
+    const res = ModEngine.resolveOrder(want, global.MODS_REG);
+    if (res.errors.length) {
+        console.log('[mods] 装载失败, 用内置规则: ' + res.errors.join('; '));
+    } else {
+        const r2 = ModEngine.applyMods(res.order, global.MODS_REG, C, null);
+        if (r2.errors.length)
+            console.log('[mods] 部分应用失败: ' + r2.errors.join('; '));
+        if (!C.__patched.has('canPlace'))
+            C.canPlace = (objs, o, r, c, t) =>
+                ModEngine.canPlaceMod(objs, o, r, c, t, C.rules,
+                    C.rules.vars || {});
+        if (!C.__patched.has('layerOf'))
+            C.layerOf = (objs, o, t) => {
+                const L = ModEngine.computeLayersRules(objs, t, C.rules,
+                    C.rules.vars || {});
+                return L && L.get(o) === 'upper' ? 'upper' : 'lower';
+            };
+        SRV_MODS = C;
+        console.log('[mods] 已装载: ' + res.order.join(','));
     }
 } catch (e) { console.log('[mods] 装载失败, 用内置规则: ' + e.message); }
 function _modsHash(list) {
@@ -49,7 +77,9 @@ const PORT = Number((process.argv.find(a => a.startsWith('--port='))
 const ROOT = fs.realpathSync(fs.existsSync(path.join(__dirname, 'web'))
   ? path.join(__dirname, 'web') : __dirname);
 const CHEAT_TOKEN = 'ddbw-token-v1';
-const BOARD = 10;
+let BOARD = 10;   // 可被模组 Core.config.boardSize 覆盖(装配块声明在前, 此处赋值)
+if (SRV_MODS && SRV_MODS.config && SRV_MODS.config.boardSize)
+    BOARD = (SRV_MODS.config.boardSize | 0) || BOARD;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -67,6 +97,19 @@ function serveStatic(req, res) {
   try { p = decodeURIComponent((req.url || '/').split('?')[0]); }
   catch (e) { res.writeHead(400); return res.end('bad request'); }
   if (p === '/') p = '/index.html';
+  /* 模组自动发现: 动态枚举 mods/ 下含 mod.js 的子目录(清单无本地文件) */
+  if (p === '/mods/list.json') {
+    try {
+      const dirs = fs.readdirSync(path.join(ROOT, 'mods'))
+        .filter(d => { try { return fs.existsSync(path.join(ROOT, 'mods', d, 'mod.js')); } catch (e) { return false; } });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-cache' });
+      return res.end(JSON.stringify({ dirs }));
+    } catch (e) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ dirs: [] }));
+    }
+  }
   const file = path.normalize(path.join(ROOT, p));
   if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end('forbidden'); }
   fs.stat(file, (err, st) => {
@@ -307,13 +350,15 @@ const OBJECTS = [
 ];
 const KEY_BY_IDX = OBJECTS.map(d => d.key);
 /* 模组装配: 用模组物体替换内置 OBJECTS(SRV_MODS 头部已同步装配) */
-if (SRV_MODS && SRV_MODS.placeable.length) {
-    OBJECTS.length = 0;
-    for (const d of SRV_MODS.placeable)
-        OBJECTS.push({ key: d.key, cells: d.cells });
-    KEY_BY_IDX.length = 0;
-    KEY_BY_IDX.push(...OBJECTS.map(x => x.key));
-    console.log('[mods] 已装载: ' + SRV_MODS.modDirs.join(','));
+if (SRV_MODS && SRV_MODS.objects.length) {
+    const pl = SRV_MODS.objects.filter(d => d.placeable !== false);
+    if (pl.length) {
+        OBJECTS.length = 0;
+        for (const d of pl)
+            OBJECTS.push({ key: d.key, cells: d.cells });
+        KEY_BY_IDX.length = 0;
+        KEY_BY_IDX.push(...OBJECTS.map(x => x.key));
+    }
 }
 function transformCells(base, ori) {   // ori = rot + mirror*4
   const rot = ((ori % 4) + 4) % 4, mirror = ori >= 4 ? 1 : 0;
@@ -598,8 +643,10 @@ function authStartIfReady(room) {
   // 苍蝇机制: 开战时每方在随机位置生成 1×1 苍蝇(不由玩家放置)
   if (g.flyOn)
     for (const [, p] of ps)
-      p.fly = { r: Math.floor(Math.random() * BOARD),
-                c: Math.floor(Math.random() * BOARD) };
+      p.fly = (SRV_MODS && SRV_MODS.flySpawn)
+        ? SRV_MODS.flySpawn(null)
+        : { r: Math.floor(Math.random() * BOARD),
+            c: Math.floor(Math.random() * BOARD) };
   broadcast(room, { t: 'start', uid: 'srv', order: g.order });
   // 开战即苍蝇生效: 各主人收到自己苍蝇的初始位置
   for (const [u2, p2] of g.players)
@@ -711,7 +758,8 @@ function onAuthMsg(room, conn, ctx, m) {
     // 苍蝇开关: 房间创建者 join 消息决定; 缺省由 fly_mod 模组启用与否决定
     if (!g.players.size)
       g.flyOn = (m.fly !== undefined) ? !!m.fly
-        : !!(SRV_MODS && SRV_MODS.hasFly);
+        : !!(SRV_MODS && (SRV_MODS.flySpawn || SRV_MODS.flyWander
+          || SRV_MODS.hookOnShot.length));
     if (!g.players.has(ctx.uid)) {
       g.players.set(ctx.uid, { name: ctx.name, role: 'undecided',
         alive: true, deployed: false, kills: 0, killedBy: null,
