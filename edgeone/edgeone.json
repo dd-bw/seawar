@@ -1,0 +1,4 @@
+{
+  "nodeVersion": "20.18.0",
+  "buildCommand": "node tools/gen-mods-list.mjs"
+}

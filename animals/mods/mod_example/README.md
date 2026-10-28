@@ -176,8 +176,9 @@
 
 ## 加载与离线
 
-- 页面启动时 `_modsDiscover()` 请求 `/mods/list.json`(服务器动态枚举) → `loadModScripts()` 动态注入 `<script>`，**script 标签不受 CORS 限制，file:// 双击即可用(离线可用)**。
-- `mods/_dirs.js` 为 file:// 离线兜底清单(可选，走服务器时动态生成可删)。
+- 页面启动时 `_modsDiscover()` 依次尝试服务器动态枚举：本地 `/mods/list.json`、
+  EdgeOne 部署版 `/api/mods`（实时扫描 mods/ 子目录，**上传新模组文件夹重新部署即识别**）；
+  全部不可达（file:// 双击）时回退 game.js 内置清单 `_MODS_BUILTIN`（离线可用，新增模组目录需同步该常量）。
 - 启用选择存 `localStorage`(`seawarMods2`)，房间内以主机/服务器的模组哈希为准同步。
 
 ---

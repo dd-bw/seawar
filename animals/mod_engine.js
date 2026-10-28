@@ -370,10 +370,16 @@ function applyMods(order, reg, C, Game) {
         try {
             if (def.config) deepMerge(C.config, def.config);
             if (def.objects)
-                for (const d of buildDefs({ items: def.objects }, 'mods/' + id))
+                for (const d of buildDefs({ items: def.objects }, modBase(id)))
                     if (!C.objects.some(x => x.key === d.key)) C.objects.push(d);
             if (def.rules) {
                 const R = def.rules;
+                // 防御式初始化: 调用方 Core 可能缺任一子对象(服务器/测试/旧版)
+                C.rules.layers = C.rules.layers || {};
+                C.rules.preview = C.rules.preview || {};
+                C.rules.vars = C.rules.vars || {};
+                C.rules.overlap = C.rules.overlap || {};
+                C.rules.overlap.sameLayer = C.rules.overlap.sameLayer || [];
                 if (R.layers) Object.assign(C.rules.layers, R.layers);
                 if (R.overlap && R.overlap.sameLayer)
                     C.rules.overlap.sameLayer = C.rules.overlap.sameLayer
@@ -408,7 +414,10 @@ function applyMods(order, reg, C, Game) {
             if (def.observe && def.observe.result)
                 C.observeResult.push(def.observe.result);
         } catch (e) {
-            errors.push(id + ' 应用失败: ' + (e && e.message || e));
+            // 记录首行堆栈: 管理器/日志能直接看到出错位置
+            const at = e && e.stack ? ' @' + String(e.stack).split('\n')[1].trim()
+                : '';
+            errors.push(id + ' 应用失败: ' + (e && e.message || e) + at);
         }
     }
     return { errors };
@@ -512,9 +521,10 @@ function managerUI(onApply) {
         im.onerror = () => { d.style.background = '#000'; };   // 无 icon.png: 纯黑
         const def = reg[id];
         im.src = (def.meta && def.meta.icon)
-            ? 'mods/' + id + '/' + def.meta.icon
-            : 'mods/' + id + '/icon.png';
-        d.appendChild(im);
+            ? modBase(id) + id + '/' + def.meta.icon
+            : modBase(id) + id + '/icon.png';
+        // 不预先 append: 加载失败(404/损坏)时不会闪出"损坏图片"标志,
+        // onerror 把容器刷成纯黑占位; 加载成功才由 onload 放入
         return d;
     };
     const mkRow = (id, idx) => {
@@ -612,23 +622,31 @@ function managerUI(onApply) {
 }
 
 /* 动态装载各模组 mod.js(目录清单由自动发现提供; script 不受 CORS 限制,
- * file:// 也可用)。每个目录依次尝试候选前缀, 全部失败返回 null。 */
+ * file:// 也可用)。每个目录依次尝试候选前缀, 全部失败返回 null。
+ * 成功前缀记入 MODS_BASE: 部署子目录页(如 /animals/cheat-mode_ddbw/)下
+ * '../mods/' 才命中, 图标/物品图片路径必须跟随它而非写死 'mods/'。 */
 function loadModScripts(dirs, bases) {
     const bs = bases || ['mods/', '/mods/', '../mods/'];
     if (typeof document === 'undefined')
         return Promise.resolve((dirs || []).slice());   // node: 调用方 require
+    global.MODS_BASE = global.MODS_BASE || {};
     return Promise.all((dirs || []).map(dir => new Promise(res => {
         let i = 0;
         const tryOne = () => {
             if (i >= bs.length) return res(null);
             const s = document.createElement('script');
             s.src = bs[i] + dir + '/mod.js';
-            s.onload = () => res(dir);
+            s.onload = () => { global.MODS_BASE[dir] = bs[i]; res(dir); };
             s.onerror = () => { i++; tryOne(); };
             document.head.appendChild(s);
         };
         tryOne();
     })));
+}
+
+/* 模组资源前缀: dir 实际装载成功的候选前缀(未装载/回退用 'mods/') */
+function modBase(dir) {
+    return (global.MODS_BASE && global.MODS_BASE[dir]) || 'mods/';
 }
 
 /* 模组自注册入口(mod.js 里调用; 兼容 window/global 双端) */
@@ -640,7 +658,7 @@ const ModEngine = {
     evalPred, computeLayersRules, conflictCellsRules, canPlaceMod,
     compileHooks, runHookFn,
     registerMod, resolveOrder, applyMods, setPath, deepMerge,
-    runChain, firstHit, managerUI, modsToast, loadModScripts,
+    runChain, firstHit, managerUI, modsToast, loadModScripts, modBase,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = ModEngine;
 global.ModEngine = ModEngine;
