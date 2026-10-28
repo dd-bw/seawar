@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.28-3';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.28-9';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -803,7 +803,10 @@ class Game {
     window.addEventListener('keydown', e => {
       if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); this._rotateSel(1); }
       if (e.key === 'q' || e.key === 'Q') this._mirrorSel();
-      if (e.key === 'Escape') this._cancelDrag();
+      if (e.key === 'Escape') {
+        if (this.phase === 'deploy' && this.dragging) this._cancelDrag();
+        else if (this.mode) this._exitGame();   // Esc=退出对战
+      }
       // R=随机摆放 / Enter=确认部署(仅部署阶段; 输入框中不触发)
       const tag = e.target && e.target.tagName;
       if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
@@ -1462,7 +1465,8 @@ class Game {
     if (s.phase === 'over' && this.phase === 'battle') {
       const w = s.winner;
       const wn = w && s.members.get(w) ? s.members.get(w).name : '?';
-      this._endGame(w === s.myUid ? '你获胜！' : '游戏结束，胜者: [' + wn + ']');
+      this._endGame(w === s.myUid ? '你获胜！' : '游戏结束，胜者: [' + wn + ']',
+        w === s.myUid ? 'me' : w);
     }
     const me = s.members.get(s.myUid);
     if (me && !me.alive && s.phase === 'battle') {
@@ -1532,7 +1536,7 @@ class Game {
     $('roleDlg').classList.remove('hidden');
   }
 
-  _endGame(msg) {
+  _endGame(msg, winnerUid) {
     this._sendReveal();   // 终局亮盘: 广播自己的真实部署(各客户端自报, 仅供展示)
     this.phase = 'over';
     this.myTurn = false; this.busy = false;
@@ -1540,6 +1544,42 @@ class Game {
     this.setStatus(msg);
     this._refreshPlayers();
     this.drawAll();
+    if (winnerUid) this._crownFly(winnerUid);   // 皇冠飞向赢家名条
+  }
+
+  /* 赢家名条: 热座=棋盘标题, AI=对方板标题/我的标题, 联网=敌方板标题 */
+  _winnerPlate(uid) {
+    if (typeof document === 'undefined') return null;
+    if (this.mode === 'hs' && this.hs) {
+      const b = this.hs.boards.find(q => q.P && q.P.uid === uid);
+      return (b && b.t) || null;
+    }
+    if (uid === 'me') return document.getElementById('mineTitle');
+    const cv = this._enemyCanvas(uid);
+    const bx = cv && cv.closest('.boardbox');
+    return bx ? bx.querySelector('.boardtitle') : null;
+  }
+
+  /* 胜利奖杯: 🏆 在赢家名条上方淡入放大后呆住
+   * (absolute 子元素悬于名条上沿外 —— 名条随滚动/布局移动, 奖杯始终跟随) */
+  _crownFly(winnerUid) {
+    if (typeof document === 'undefined') return;
+    const t = this._winnerPlate(winnerUid);
+    if (!t || t.querySelector('.winTrophy')) return;
+    t.style.position = t.style.position || 'relative';
+    const c = document.createElement('span');
+    c.className = 'winTrophy';
+    c.textContent = '\uD83C\uDFC6';   // 🏆
+    c.style.cssText = 'position:absolute;left:50%;top:0;z-index:5;'
+      + 'pointer-events:none;line-height:1;font-size:44px;'
+      + 'transform:translate(-50%,-115%) scale(.2);opacity:0;'
+      + 'transition:transform .8s cubic-bezier(.2,.8,.3,1.25),'
+      + 'opacity .8s ease;';
+    t.appendChild(c);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      c.style.transform = 'translate(-50%,-115%) scale(1)';
+      c.style.opacity = '1';
+    }));
   }
 
   /* AI 对战: 偷看 AI 部署(亮出后继续打, 不结束对战; 再按一次收起) */
@@ -1570,6 +1610,8 @@ class Game {
   _backToMenu(reason) {
     this.sess = null; this.mode = null; this.phase = 'menu';
     this._debugOn = false;
+    for (const el of document.querySelectorAll('.winCrown,.winTrophy'))
+      el.remove();   // 清残留皇冠/奖杯
     if ($('dbgPanel')) $('dbgPanel').style.display = 'none';
     this._battleFlashed = false;
     this._rolePending = false;
@@ -2718,6 +2760,10 @@ class Game {
   }
 
   _hsCleanup() {
+    if (this._hsHandoffKey) {   // 交接遮罩的回车监听一并摘除
+      window.removeEventListener('keydown', this._hsHandoffKey);
+      this._hsHandoffKey = null;
+    }
     const w = $('hsWrap'); if (w) w.remove();
     const ov = $('hsOv'); if (ov) ov.remove();
     const bn = $('hsBanner'); if (bn) bn.remove();
@@ -2765,7 +2811,19 @@ class Game {
       this.setStatus(P.name + '：从下方拖动物体部署，全部就位后点确认部署');
       this.drawAll();
     };
-    ov.append(h, b);
+    const x = document.createElement('button');
+    x.textContent = '退出对战';
+    x.style.cssText = 'font-size:13px;padding:6px 16px;margin-top:4px;'
+      + 'background:#26303e;color:#9ab;border:1px solid #456;'
+      + 'border-radius:4px;cursor:pointer;';
+    x.onclick = () => {
+      if (this._hsHandoffKey) {
+        window.removeEventListener('keydown', this._hsHandoffKey);
+        this._hsHandoffKey = null;
+      }
+      this._exitGame();
+    };
+    ov.append(h, b, x);
     // 回车 = "我是玩家n，开始部署"(交接遮罩显示时生效)
     if (this._hsHandoffKey) window.removeEventListener('keydown', this._hsHandoffKey);
     this._hsHandoffKey = e => {
@@ -2898,7 +2956,7 @@ class Game {
     if (aliveN <= 1) {
       const w = this.hs.order.find(p => p.alive);
       this.busy = false;
-      this._endGame(w ? w.name + ' 获胜！' : '平局');
+      this._endGame(w ? w.name + ' 获胜！' : '平局', w ? w.uid : null);
       return;
     }
     if (!keepTurn) {
@@ -2978,7 +3036,8 @@ class Game {
       this.enemyMoves[r + ',' + c] = 'hit';
       if (this._allSunk()) {
         this.sess.eliminateMe('全部物体被击沉', shooter);
-        this._execAnim(this.mineC, () => this._endGame('你的物体全部被击沉…'));
+        this._execAnim(this.mineC,
+          () => this._endGame('你的物体全部被击沉…', shooter));
         return;
       }
     } else {
@@ -3011,7 +3070,8 @@ class Game {
       this.drawAll();
       this.sess.reportResult(shooter, r, c, 'sunk', [], null, true);
       this.sess.eliminateMe('苍蝇被击中', shooter);
-      this._execAnim(this.mineC, () => this._endGame('你的苍蝇被打中，你被击杀…'));
+      this._execAnim(this.mineC,
+        () => this._endGame('你的苍蝇被打中，你被击杀…', shooter));
       return;
     }
     // 一炮全记: 落点压着的所有物体(跨层)一并记命中; 每物体独立"全打出"
@@ -3025,7 +3085,8 @@ class Game {
     this.enemyMoves[r + ',' + c] = res === 'miss' ? 'miss' : 'hit';
     if (this._allSunk()) {
       this.sess.eliminateMe('全部物体被击沉', shooter);
-      this._endGame('你的物体全部被击沉…');
+      this._execAnim(this.mineC,
+        () => this._endGame('你的物体全部被击沉…', shooter));
       return;
     }
     // 回包: 首个新"全打出"物体(序号/位置/朝向), 其余经 exposed 补报
@@ -3058,7 +3119,7 @@ class Game {
       this._sunkPush('ai', [{ key: 'fly', rot: 0, mirror: 0, r, c }]);
       this.setStatus('打中苍蝇！AI 直接阵亡');
       this._execAnim(this._enemyCanvas('ai'),
-        () => this._endGame('你击中了 AI 的苍蝇，直接获胜！'));
+        () => this._endGame('你击中了 AI 的苍蝇，直接获胜！', 'me'));
       return;
     }
     this.busy = true;   // 动画期间环/开火方不变, 炮弹落定后才切换(见回调)
@@ -3094,7 +3155,7 @@ class Game {
       }
       if (this.enemyObjs.every(o => !o.placed || o.sunk())) {
         this._execAnim(this._enemyCanvas('ai'),
-          () => this._endGame('你击沉了对方全部物体，获胜！'));
+          () => this._endGame('你击沉了对方全部物体，获胜！', 'me'));
         return;
       }
       if (res !== 'miss') {
@@ -3242,7 +3303,7 @@ class Game {
       catch (e) { mv = null; }              // 枚举异常不挂起回合: 退回原策略
     }
     if (!mv) mv = this.ai.choose();   // 枚举无解时退回原策略
-    if (!mv) { this._endGame('AI 无处可点，你获胜！'); return; }
+    if (!mv) { this._endGame('AI 无处可点，你获胜！', 'me'); return; }
     let [r, c] = mv;
     // 不可重复开火: 落点已打过则重选未打过的格
     if (this.enemyMoves[r + ',' + c]) {
@@ -3260,7 +3321,8 @@ class Game {
         : (r === this.myFly.r && c === this.myFly.c))) {
       this.enemyMoves[r + ',' + c] = 'hit';
       this.setStatus('你的苍蝇被打中！');
-      this._endGame('你的苍蝇被打中，你被 AI 击杀…');
+      this._execAnim(this.mineC,
+        () => this._endGame('你的苍蝇被打中，你被 AI 击杀…', 'ai'));
       return;
     }
     // 开炮动画: 炮弹落在我方海图后再结算
@@ -3285,7 +3347,8 @@ class Game {
     this.setStatus(res === 'sunk' ? 'AI 击沉我方 ' + newly.length + ' 个物体！'
       : res === 'hit' ? '我被命中，AI 继续开火…' : 'AI 未命中，轮到你');
     if (this._allSunk()) {
-      this._execAnim(this.mineC, () => this._endGame('你的物体全部被击沉…'));
+      this._execAnim(this.mineC,
+        () => this._endGame('你的物体全部被击沉…', 'ai'));
       return;
     }
     if (newly.length) {   // AI 记录已击沉物体(结果回执的合法信息)
