@@ -1,0 +1,8 @@
+{
+  "name": "seawar-edgeone",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@edgeone/pages-blob": "^1.0.0"
+  }
+}

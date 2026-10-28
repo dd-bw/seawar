@@ -17,51 +17,107 @@ const path = require('path');
 const crypto = require('crypto');
 
 /* ===== 模组系统 v2: require 各模组 mod.js 自注册 + 补丁管线装配 =====
- * mod.js 与 mods/index.js 均 UMD: node 下注册到 global, 与浏览器同源同数据。
- * 装配顺序 = resolveOrder(依赖拓扑) -> applyMods(补丁写进 Core)。 */
+ * 拖入即用: mod.js 与 mods/index.js 均 UMD, node 下注册到 global,
+ * 与浏览器同源同数据。/mods/list.json 每次请求都重扫 mods/ ——
+ * 新模组文件夹拖进来即被识别(免重启); 无进行中对局时立即重建权威 Core。 */
+let ModEngine = null;
 let SRV_MODS = null;
-try {
-    const ModEngine = require('./mod_engine.js');
-    /* 清单无独立文件: 遍历 mods/ 目录 require 各 mod.js(自注册),
-     * 默认启用由各模组 meta.defaultOn 决定 —— 网页部署不依赖本地清单 */
+try { ModEngine = require('./mod_engine.js'); } catch (e) {}
+
+/* 扫描 mods/ 下含 mod.js 的子目录(模组 = 文件夹, 零注册) */
+function scanModDirs() {
     const modsDir = path.join(__dirname, 'mods');
-    for (const ent of fs.readdirSync(modsDir, { withFileTypes: true })) {
-        if (!ent.isDirectory()) continue;   // 跳过 _dirs.js 等根级文件
-        const dir = ent.name;
-        try { require(path.join(modsDir, dir, 'mod.js')); }
+    try {
+        return fs.readdirSync(modsDir, { withFileTypes: true })
+            .filter(e => e.isDirectory()
+                && fs.existsSync(path.join(modsDir, e.name, 'mod.js')))
+            .map(e => e.name);
+    } catch (e) { return []; }
+}
+
+/* 装载目录清单进注册表(清 require 缓存: 同名目录内容更新也生效) */
+function loadModsIntoReg(dirs) {
+    const modsDir = path.join(__dirname, 'mods');
+    const reg = global.MODS_REG = global.MODS_REG || {};
+    for (const dir of dirs) {
+        const f = path.join(modsDir, dir, 'mod.js');
+        try { delete require.cache[require.resolve(f)]; } catch (e) {}
+        delete reg[dir];
+        try { require(f); }
         catch (e) { console.log('[mods] ' + dir + ' 装载失败: ' + e.message); }
     }
+}
+
+/* 从注册表重建权威 Core(默认启用集 = meta.defaultOn) */
+function rebuildCore() {
     const reg = global.MODS_REG = global.MODS_REG || {};
-    /* Core: 服务器侧可被模组覆盖的底层逻辑 */
+    /* Core 重置为默认值再应用模组(防上次组合的 config 残留) */
     const C = global.Core = global.Core || {};
-    C.config = Object.assign({ boardSize: 10,
-        terrain: { grid: 4, minLand: 20, minSea: 20 } }, C.config);
+    C.config = { boardSize: 10, terrain: { grid: 4, minLand: 20, minSea: 20 } };
     C.rules = { layers: {}, overlap: { sameLayer: [] }, preview: {}, vars: {} };
     C.objects = [];
     C.flySpawn = null; C.flyWander = null; C.flyHit = null;
     C.hookOnShot = []; C.__patched = new Set();
     const want = Object.keys(reg)
         .filter(id => reg[id].meta && reg[id].meta.defaultOn);
-    const res = ModEngine.resolveOrder(want, global.MODS_REG);
+    const res = ModEngine.resolveOrder(want, reg);
     if (res.errors.length) {
         console.log('[mods] 装载失败, 用内置规则: ' + res.errors.join('; '));
-    } else {
-        const r2 = ModEngine.applyMods(res.order, global.MODS_REG, C, null);
-        if (r2.errors.length)
-            console.log('[mods] 部分应用失败: ' + r2.errors.join('; '));
-        if (!C.__patched.has('canPlace'))
-            C.canPlace = (objs, o, r, c, t) =>
-                ModEngine.canPlaceMod(objs, o, r, c, t, C.rules,
-                    C.rules.vars || {});
-        if (!C.__patched.has('layerOf'))
-            C.layerOf = (objs, o, t) => {
-                const L = ModEngine.computeLayersRules(objs, t, C.rules,
-                    C.rules.vars || {});
-                return L && L.get(o) === 'upper' ? 'upper' : 'lower';
-            };
-        SRV_MODS = C;
-        console.log('[mods] 已装载: ' + res.order.join(','));
+        return;
     }
+    const r2 = ModEngine.applyMods(res.order, reg, C, null);
+    if (r2.errors.length)
+        console.log('[mods] 部分应用失败: ' + r2.errors.join('; '));
+    if (!C.__patched.has('canPlace'))
+        C.canPlace = (objs, o, r, c, t) =>
+            ModEngine.canPlaceMod(objs, o, r, c, t, C.rules,
+                C.rules.vars || {});
+    if (!C.__patched.has('layerOf'))
+        C.layerOf = (objs, o, t) => {
+            const L = ModEngine.computeLayersRules(objs, t, C.rules,
+                C.rules.vars || {});
+            return L && L.get(o) === 'upper' ? 'upper' : 'lower';
+        };
+    SRV_MODS = C;
+    console.log('[mods] 已装载: ' + res.order.join(','));
+}
+
+/* 重扫: 新增目录装载/移除目录清注册(拖入拖走都即时生效);
+ * 装载失败的目录下次重试; 无进行中对局时刷新权威规则 */
+const _knownDirs = new Set();
+const _failedDirs = new Set();
+function rescanMods() {
+    const dirs = scanModDirs();
+    const fresh = dirs.filter(d => !_knownDirs.has(d) || _failedDirs.has(d));
+    const gone = [..._knownDirs].filter(d => !dirs.includes(d));
+    if (!fresh.length && !gone.length) return dirs;
+    if (fresh.length) loadModsIntoReg(fresh);
+    const reg = global.MODS_REG || {};
+    fresh.forEach(d => {
+        _knownDirs.add(d);
+        if (reg[d]) _failedDirs.delete(d); else _failedDirs.add(d);
+    });
+    gone.forEach(d => {
+        delete reg[d];
+        _knownDirs.delete(d); _failedDirs.delete(d);
+    });
+    console.log('[mods] 变更 -> 新增: ' + (fresh.join(',') || '(无)')
+        + ' 移除: ' + (gone.join(',') || '(无)'));
+    let busy = 0;
+    for (const r of rooms.values())
+        if (r.game && r.game.players && r.game.players.size) busy++;
+    if (busy) console.log('[mods] 有进行中对局, 新规则将于新房间生效');
+    else { rebuildCore(); console.log('[mods] 权威规则已刷新'); }
+    return dirs;
+}
+
+/* 启动: 首次装载 */
+try {
+    if (!ModEngine) throw new Error('mod_engine.js 加载失败');
+    const dirs0 = scanModDirs();
+    loadModsIntoReg(dirs0);
+    dirs0.forEach(d => _knownDirs.add(d));
+    rebuildCore();
 } catch (e) { console.log('[mods] 装载失败, 用内置规则: ' + e.message); }
 function _modsHash(list) {
   let h = 5381;
@@ -97,11 +153,11 @@ function serveStatic(req, res) {
   try { p = decodeURIComponent((req.url || '/').split('?')[0]); }
   catch (e) { res.writeHead(400); return res.end('bad request'); }
   if (p === '/') p = '/index.html';
-  /* 模组自动发现: 动态枚举 mods/ 下含 mod.js 的子目录(清单无本地文件) */
+  /* 模组自动发现: 每次请求都重扫 mods/ —— 新模组文件夹拖进来
+   * (或 git 同步进来)即被识别, 免重启; 并联动刷新权威规则 */
   if (p === '/mods/list.json') {
     try {
-      const dirs = fs.readdirSync(path.join(ROOT, 'mods'))
-        .filter(d => { try { return fs.existsSync(path.join(ROOT, 'mods', d, 'mod.js')); } catch (e) { return false; } });
+      const dirs = ModEngine ? rescanMods() : scanModDirs();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-cache' });
       return res.end(JSON.stringify({ dirs }));

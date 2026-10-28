@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.27-1c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.28-3c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -54,48 +54,62 @@ function _modsBarRender() {
     im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
     im.onload = () => { if (im.naturalWidth) cell.appendChild(im); };
     im.onerror = () => { cell.style.background = '#000'; };   // 无 icon.png: 纯黑
-    im.src = 'mods/' + dir + '/icon.png';
-    cell.appendChild(im);
+    im.src = ModEngine.modBase(dir) + dir + '/icon.png';
+    // 不预先 append: 加载失败(404/损坏)时不闪"损坏图片"标志,
+    // onerror 把格子刷成纯黑占位; 加载成功才由 onload 放入
     bar.appendChild(cell);
   }
 }
-/* 模组自动发现: 服务器 /mods/list.json 动态枚举(含 mod.js 的子目录);
- * file:// 兜底可选 mods/_dirs.js 定义 window.MODS_DIRS; 无清单=无模组 */
+/* 模组自动发现: 优先服务器动态枚举(本地 /mods/list.json;
+ * EdgeOne 部署版 /api/mods —— 实时扫描 animals/mods/ 子目录, 上传新模组
+ * 文件夹重新部署即识别); file:// 双击(fetch 被 CORS 禁)静默跳过 fetch,
+ * 用内置清单 + 曾在 HTTP 下学到的清单(localStorage)兜底(离线可用) */
+const _MODS_BUILTIN = ['mode_default', 'fly_mod', 'mod_example', 'bigmap',
+  'fly_deathrattle'];
+
+/* file:// 探测: fetch 只在 http(s) 下有意义(file:// 下全被 CORS 拦,
+ * 试了也是一串报错) */
+function _isHttp() {
+  return typeof location !== 'undefined'
+    && (location.protocol === 'http:' || location.protocol === 'https:');
+}
+
+function _modsLearned() {
+  try {
+    const v = JSON.parse(localStorage.getItem('seawarModsSeen') || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+
 async function _modsDiscover() {
   let dirs = null;
-  for (const p of ['mods/list.json', '/mods/list.json', '../mods/list.json']) {
-    try {
-      const r = await fetch(p, { cache: 'no-cache' });
-      if (!r.ok) continue;
-      const j = await r.json();
-      if (j && Array.isArray(j.dirs)) { dirs = j.dirs; break; }
-    } catch (e) {}
+  if (_isHttp()) {
+    for (const p of ['/api/mods', 'mods/list.json', '/mods/list.json',
+        '../mods/list.json']) {
+      try {
+        const r = await fetch(p, { cache: 'no-cache' });
+        if (!r.ok) continue;
+        const j = await r.json();
+        if (j && Array.isArray(j.dirs)) { dirs = j.dirs; break; }
+      } catch (e) {}
+    }
   }
-  if (!dirs && typeof document !== 'undefined') {
-    try {
-      await new Promise(res => {
-        const s = document.createElement('script');
-        s.src = '../mods/_dirs.js';
-        s.onload = res; s.onerror = () => {
-          console.warn('[mods] 自动发现: list.json 不可达, _dirs.js 也未找到'
-            + '(file:// 离线兜底缺失)');
-          res();
-        };
-        document.head.appendChild(s);
-      });
-      if (Array.isArray(window.MODS_DIRS)) dirs = window.MODS_DIRS;
-    } catch (e) {}
+  if (!dirs) {
+    // file:// 双击: 无法枚举目录, 内置清单 + 记忆清单合并兜底
+    // (记忆清单 = 上次走 HTTP 时服务器枚举到的真实模组集, 新模组不丢)
+    const seen = _modsLearned();
+    dirs = _MODS_BUILTIN.slice();
+    for (const d of seen) if (!dirs.includes(d)) dirs.push(d);
+  } else {
+    // 走 HTTP: 把服务器枚举结果记下来, 供下次 file:// 离线双击使用
+    try { localStorage.setItem('seawarModsSeen', JSON.stringify(dirs)); }
+    catch (e) {}
   }
-  if (dirs && dirs.length) {
-    const loaded = await ModEngine.loadModScripts(dirs);
-    const okN = loaded.filter(Boolean).length;
-    console.log('[mods] 自动发现: ' + okN + '/' + dirs.length
-      + ' 个模组脚本已装载' + (okN < dirs.length
-        ? ' (失败: ' + loaded.filter(x => !x).join(',') + ')' : ''));
-  } else if (!dirs) {
-    console.warn('[mods] 自动发现失败: 无可用目录清单'
-      + '(服务器 /mods/list.json 或 file:// 的 mods/_dirs.js 均不可用)');
-  }
+  const loaded = await ModEngine.loadModScripts(dirs);
+  const okN = loaded.filter(Boolean).length;
+  console.log('[mods] 自动发现: ' + okN + '/' + dirs.length
+    + ' 个模组脚本已装载' + (okN < dirs.length
+      ? ' (失败: ' + loaded.filter(x => !x).join(',') + ')' : ''));
 }
 
 function _modsBoot(forcedDirs) {
@@ -1245,16 +1259,25 @@ class Game {
     if (el) el.textContent = txt;
   }
 
+  /* 部署提交统一校验(按钮/Enter/热座同路): 全部摆好且合法才允许提交。
+   * 非法者先收回, 再看是否仍有未摆物体 —— 有则提示并拒绝提交(返回 false)。 */
+  _deployCheck() {
+    this._refreshLegality();   // 全量检测合法性, 非法者收回
+    if (this.myObjs.every(o => o.placed)) return true;
+    const left = this.myObjs.filter(o => !o.placed);
+    this.setStatus('还有 ' + left.length + ' 个物体未部署('
+      + left.map(o => o.name).join('、')
+      + ')，或位置不合法被收回 —— 不能确认部署');
+    return false;
+  }
+
   confirmDeploy() {
     if (this.phase !== 'deploy') return;
     if (this._rolePending) {   // 房间状态确认(加载中)期间禁止提交部署
       this.setStatus('正在确认房间状态，请稍候…');
       return;
     }
-    this._refreshLegality();   // 确认部署前全量检测合法性, 非法者收回
-    if (!this.myObjs.every(o => o.placed)) {
-      this.setStatus('还有物体未部署(含被收回的非法物体)'); return;
-    }
+    if (!this._deployCheck()) return;   // 未摆好/不合法: 不提交(Enter 同样拦截)
     this.phase = 'battle';
     $('shipbar').classList.add('hidden');
     if (this.mode === 'net') {
@@ -2025,8 +2048,11 @@ class Game {
       const cells = transformCells(o.base, o.rot, o.mirror)
         .map(([dr, dc]) => [r + dr, c + dc]);
       // 模组模式: 红白格走引擎单一真源(悬空='all' 全红; 否则仅冲突格红)
+      // 影子悬出棋盘时跳过引擎计算(内部地形访问会越界抛异常致全板清空)
+      const inBoardAll = cells.every(([rr, cc]) =>
+        rr >= 0 && rr < A_BOARD && cc >= 0 && cc < A_BOARD);
       let modBad = null;
-      if (Core.rules && Object.keys(Core.rules.layers).length) {
+      if (inBoardAll && Core.rules && Object.keys(Core.rules.layers).length) {
         const or0 = o.r, oc0 = o.c, op0 = o.placed;
         o.r = r; o.c = c; o.placed = true;
         try {
@@ -2036,14 +2062,20 @@ class Game {
             Core.rules, Core.rules.vars);
           modBad = L ? ModEngine.conflictCellsRules(view, L, Core.rules)
             : 'all';
-        } finally { o.r = or0; o.c = oc0; o.placed = op0; }
+        } catch (x) { modBad = null; }
+        finally { o.r = or0; o.c = oc0; o.placed = op0; }
       }
       // 全盘判定(与 canPlace 单一真源): 试放 -> 层级 -> 同层冲突格
-      const or0 = o.r, oc0 = o.c, op0 = o.placed;
-      o.r = r; o.c = c; o.placed = true;
-      const layers = computeLayers(this.myObjs, this.terrain);
-      const bad = layers ? layerConflictCells(this.myObjs, layers) : null;
-      o.r = or0; o.c = oc0; o.placed = op0;
+      let bad = null;
+      if (inBoardAll) {
+        const or0 = o.r, oc0 = o.c, op0 = o.placed;
+        o.r = r; o.c = c; o.placed = true;
+        try {
+          const layers = computeLayers(this.myObjs, this.terrain);
+          bad = layers ? layerConflictCells(this.myObjs, layers) : null;
+        } catch (x) { bad = null; }
+        o.r = or0; o.c = oc0; o.placed = op0;
+      }
       const treeRec = this.myObjs.find(x => x.placed && x.key === 'tree' && x !== o);
       const treeSet = treeRec
         ? new Set(treeRec.cells().map(p => p.join(','))) : null;
@@ -2986,7 +3018,9 @@ class Game {
   }
 
   _hsConfirm() {
+    // 统一校验(按钮与 Enter 同路): 全部摆好且合法才进入下一环节, 否则不提交
     this.dragging = null; this.ghost = null; this._removeGhost();
+    if (!this._deployCheck()) return;
     if (this.hs.idx + 1 < this.hs.n) { this.hs.idx++; this._hsHandoff(); return; }
     this._hsBattle();
   }
@@ -3138,8 +3172,8 @@ class Game {
         ctx.fillStyle = P.terrain[r][c] ? '#e8c877' : '#6fb3d9';
         ctx.fillRect(c * CELL, r * CELL, CELL, CELL);
       }
-    // 获胜后(over): 亮出全部部署答案(物体+苍蝇)
-    if (this.phase === 'over') {
+    // 战败即亮: 玩家出局立即亮出其部署(不等终局); over 全部亮出(含最后战败者与胜者)
+    if (this.phase === 'over' || P.alive === false) {
       for (const o of P.objs)
         if (o.placed) this._drawObjImg(ctx, o.key, o.rot, o.mirror, o.r, o.c);
       if (this.flyOn && P.fly)
