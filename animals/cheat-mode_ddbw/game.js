@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.28-14c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.28-16c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -1648,7 +1648,7 @@ class Game {
     this.setStatus(msg);
     this._refreshPlayers();
     this.drawAll();
-    if (winnerUid) this._crownFly(winnerUid);   // 奖杯浮现于赢家名条上方
+    /* 奖杯演出已归标准海战模组(mode_default wrap _endGame) —— 未装该模组无奖杯 */
     // 对局结束: 服务器已断开全员连接 -> 停心跳/停重连, 弹结算框
     if (this.hb) { this.hb.stop(); this.hb = null; }
     if (this.tp) {
@@ -1672,23 +1672,28 @@ class Game {
   }
 
   /* 胜利奖杯: 🏆 在赢家名条上方淡入放大后呆住
-   * (absolute 子元素悬于名条上沿外 —— 名条随滚动/布局移动, 奖杯始终跟随) */
+   * (挂名条的父容器: _hsSyncTurnUI 每回合重写 title.textContent 会清掉
+   *  名条子元素 —— 挂 title 上必被抹; 挂容器上免疫重写,
+   *  top 按名条 offsetTop 悬在其上沿外, 仍随棋盘盒滚动/布局移动) */
   _crownFly(winnerUid) {
     if (typeof document === 'undefined') return;
     const t = this._winnerPlate(winnerUid);
-    if (!t || t.querySelector('.winTrophy')) return;
-    t.style.position = t.style.position || 'relative';
+    if (!t) return;
+    const m = t.parentElement || t;   // 容器: 不被名条文本刷新清空
+    if (m.querySelector('.winTrophy')) return;
+    m.style.position = m.style.position || 'relative';
     const c = document.createElement('span');
     c.className = 'winTrophy';
     c.textContent = '\uD83C\uDFC6';   // 🏆
-    c.style.cssText = 'position:absolute;left:50%;top:0;z-index:5;'
+    c.style.cssText = 'position:absolute;left:50%;top:'
+      + (t.offsetTop - 48) + 'px;z-index:6;'
       + 'pointer-events:none;line-height:1;font-size:44px;'
-      + 'transform:translate(-50%,-115%) scale(.2);opacity:0;'
+      + 'transform:translateX(-50%) scale(.2);opacity:0;'
       + 'transition:transform .8s cubic-bezier(.2,.8,.3,1.25),'
       + 'opacity .8s ease;';
-    t.appendChild(c);
+    m.appendChild(c);
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      c.style.transform = 'translate(-50%,-115%) scale(1)';
+      c.style.transform = 'translateX(-50%) scale(1)';
       c.style.opacity = '1';
     }));
   }
