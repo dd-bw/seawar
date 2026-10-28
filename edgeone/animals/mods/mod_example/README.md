@@ -1,7 +1,8 @@
 # mod_example — 示例模组 (v2 完整接口演示)
 
-演示模组系统 **全部可用接口** 的教学模组。
-涵盖：配置覆盖 / 自定义物体 / 声明式层规则 / 补丁(patches) / 链式钩子(hooks) / 观察钩子(observe) / 前置依赖 / 图标与默认启用。
+演示模组系统**当前实际可用**的接口的教学模组。
+涵盖：配置覆盖 / 自定义物体 / 声明式层规则 / 补丁(patches) / 观察钩子(observe) / 前置依赖 / 图标与默认启用。
+(链式钩子 `hooks.update/onShot/evaluate` 为预留接口, 当前未接线, 文档中已单独说明。)
 
 > **关于本目录文件**：
 > - `README.md` 和 `icon.png` 是**示例假配套**，仅为教学目录完整性——
@@ -66,15 +67,10 @@
       crossLayer: [ ['a','b'] ],  // 跨层共格白名单(可选)
     },
     preview: {
-      overlapCells: true,         // 同层重叠格标红
-      noSupportCells: true,       // 悬空格标红
-      treeRootCells: true,        // 树根离地标红
-      hookRejectCells: true,      // evaluate 的 rejectCells 标红
+      overlapCells: true,         // 预留(引擎合并存储; 当前标红由判定直接驱动)
+      noSupportCells: true,       // 预留(同上)
     },
-    place: {
-      insideShape: true,          // 占格必须在 mapshape=1 内
-      maxItems: 5,                // 可摆放物体数上限
-    },
+    // place: { ... }             // 预留: 引擎尚未合并/消费此区
   },
   patches: {        // 补丁: 覆盖或 wrap Core/游戏类方法
     canPlace: { wrap: prev => function(objs,obj,r,c,t){...} },
@@ -82,23 +78,14 @@
     'game.drawMine': { wrap: prev => function(){...} },
     'game._battleFlash': function(){... }, // 直接替换(非 wrap)
   },
-  hooks: {          // 链式判定钩子 (权威端执行)
-    update(ctx) {            // 每回合(开火结算后)
-      // ctx: { board, uids, flyOf, setFly, random01 }
-      return { changed: true };
-    },
-    onShot(ctx) {            // 每炮落点判定
-      // ctx: { shooter, target, r, c, flyOf }
-      return { hit: true, kills: true, res: 'sunk', reason: '' };
-    },
-    evaluate(ctx) {          // 摆放校验(预览红格联动)
-      // ctx: { board, objs, layerOf, touches, fullyOn, cellsOf, vars }
-      return { ok: false, rejectCells: [[r,c],...] };
-    },
+  hooks: {          // 链式判定钩子 (预留: 引擎已装载但未接线, 当前不生效)
+    // update(ctx) / onShot(ctx) / evaluate(ctx) 均为预留签名, 写了不报错
+    // 也不生效。现阶段等效替代: patches.canPlace / patches.genTerrain /
+    // patches['game.*'] / observe.result。
   },
-  observe: {        // 观察钩子 (只读)
-    result(res, game) {      // 每炮结算后通知
-      // res: 结算结果对象, game: Game 实例
+  observe: {        // 观察钩子 (只读, 当前唯一已接线的钩子)
+    result(ctx) {          // 每炮结算后通知
+      // ctx: { res: 结算结果对象, game: Game 实例 }  —— 单参数调用!
     },
   },
 }
@@ -141,7 +128,7 @@
 
 **层判定流程**：`pick` 数组按顺序求值，命中即定层；全不命中走 `fallback`（`'reject'`=悬空非法）。
 
-**预览红白格**：与 `canPlace` **同一次规则求值**；红格 = 所有失败谓词的并集（同层重叠格 / 悬空格 / 出镂空格 / `evaluate` 的 `rejectCells`），预览永远与服务器判定一致。
+**预览红白格**：与 `canPlace` **同一次规则求值**；红格 = 所有失败谓词的并集（同层重叠格 / 悬空格 / 出界格），预览永远与服务器判定一致。
 
 ### 5. 补丁 `patches`
 两种写法：
@@ -153,24 +140,31 @@
 | `game.方法名` | 覆盖 `Game.prototype` 任意方法(含 GUI/回合逻辑) |
 | 其他 | 覆盖 `Core` 字段(`canPlace/genTerrain/config.*` 等底层) |
 
-### 6. 链式判定钩子 `hooks`
-| 钩子 | 调用时机 | ctx | 返回值 |
-|---|---|---|---|
-| `update(ctx)` | 权威端每次开火结算后(每回合) | `{ board, uids, flyOf(uid)→{r,c}\|null, setFly(uid,r,c), random01() }` | `{ changed:true }` 有状态变化则重绘 |
-| `onShot(ctx)` | 每炮落点判定链(与服务器权威同源) | `{ shooter, target, r, c, flyOf(target) }` | `{ hit:true, kills:true, res:'sunk', reason }` 接管结果；`{ hit:false }` 交给后续 |
-| `evaluate(ctx)` | 摆放校验链(预览红格联动) | `{ board, objs, layerOf, touches, fullyOn, cellsOf, vars }` | `{ ok:false, rejectCells:[[r,c]...] }` 标红且禁止 |
+### 6. 链式判定钩子 `hooks` (预留, 当前未接线)
+引擎会把 `hooks` 装进 `Core.hookUpdate/hookOnShot/hookEvaluate` 链,
+但当前版本没有消费点 —— 写了不报错, 也不生效。预留签名(供将来接线参考):
 
-### 7. 观察钩子 `observe`
-- `result(res, game)`：每炮结算后通知(只读)，可用于成就/统计/外部播报。
+| 钩子 | 设计调用时机 | 设计 ctx |
+|---|---|---|
+| `update(ctx)` | 每回合(开火结算后) | `{ board, uids, flyOf, setFly, random01 }` |
+| `onShot(ctx)` | 每炮落点判定 | `{ shooter, target, r, c, flyOf }` |
+| `evaluate(ctx)` | 摆放校验 | `{ board, objs, layerOf, touches, fullyOn, cellsOf, vars }` |
+
+**现阶段等效替代**：`patches.canPlace` / `patches.genTerrain` /
+`patches['game.*']` / `observe.result`。
+
+### 7. 观察钩子 `observe` (当前唯一已接线)
+- `result(ctx)`：每炮结算后通知(只读)。**注意是单参数调用**：
+  `ctx = { res: 结算结果对象, game: Game 实例 }`，取结算用 `ctx.res`。
 
 ---
 
-## 不可摆放物与每回合 update (本示例演示)
+## 不可摆放物与底层钩子 (现状说明)
 
-- `objects` 里 `placeable:false` 的物体(如 `fly`/`mine`)：不进物体坞、不参与摆放、开战由钩子随机生成；`hidden:true` 可不在调试面板物体列表显示。
-- `hooks.update(ctx)`：每回合(每次开火结算后)由权威端调用——示例实现四方向随机游走；
-- `hooks.onShot(ctx)`：每炮落点判定——被打中返回 `{hit,kills,res:'sunk'}` 走整队淘汰链。
-- 权威端(服务器 / P2P 防守方)跑同一份钩子代码，结果经 `fly_pos` 下发同步。
+- `objects` 里 `placeable:false` 的物体(如 `fly`)：不进物体坞、不参与摆放、
+  由**底层专用槽位**(`flySpawn/flyWander/flyHit`)驱动 —— 这三个槽位当前
+  只服务 `fly`，其他隐藏物需要模组自己补逻辑（如 wrap `genTerrain` 注入）。
+- `hooks.update/onShot/evaluate` 为**预留接口，当前未接线**，不生效。
 
 ---
 
