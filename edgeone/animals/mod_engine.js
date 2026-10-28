@@ -364,6 +364,16 @@ function deepMerge(dst, src) {
  * observe: { result(res, game) }                      每炮结算观察链 */
 function applyMods(order, reg, C, Game) {
     const errors = [];
+    // 根对象防御式初始化: 调用方(测试/旧版服务器)可能传残缺 Core
+    C.config = C.config || {};
+    C.objects = Array.isArray(C.objects) ? C.objects : [];
+    C.rules = C.rules || {};
+    C.hookUpdate = Array.isArray(C.hookUpdate) ? C.hookUpdate : [];
+    C.hookOnShot = Array.isArray(C.hookOnShot) ? C.hookOnShot : [];
+    C.hookEvaluate = Array.isArray(C.hookEvaluate) ? C.hookEvaluate : [];
+    C.observeResult = Array.isArray(C.observeResult) ? C.observeResult : [];
+    if (!C.__patched || typeof C.__patched.add !== 'function')
+        C.__patched = new Set();
     for (const id of order) {
         const def = reg && reg[id];
         if (!def) continue;
@@ -630,12 +640,14 @@ function loadModScripts(dirs, bases) {
     if (typeof document === 'undefined')
         return Promise.resolve((dirs || []).slice());   // node: 调用方 require
     global.MODS_BASE = global.MODS_BASE || {};
+    // 缓存击穿: 每次装载(进页/管理器热应用)都换查询串, mod.js 改完立即生效
+    const V = '?v=' + Date.now();
     return Promise.all((dirs || []).map(dir => new Promise(res => {
         let i = 0;
         const tryOne = () => {
             if (i >= bs.length) return res(null);
             const s = document.createElement('script');
-            s.src = bs[i] + dir + '/mod.js';
+            s.src = bs[i] + dir + '/mod.js' + V;
             s.onload = () => { global.MODS_BASE[dir] = bs[i]; res(dir); };
             s.onerror = () => { i++; tryOne(); };
             document.head.appendChild(s);
