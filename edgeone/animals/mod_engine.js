@@ -480,6 +480,7 @@ function managerUI(onApply) {
     if (!Array.isArray(saved))
         saved = ids.filter(id => reg[id].meta && reg[id].meta.defaultOn);
     let right = saved.filter(id => reg[id]);
+    let sel = null;   // 当前点选的模组 id(两栏通用, 供下方 ←→ 按钮移栏)
     const app = document.getElementById('app');
     if (app) app.style.display = 'none';
     const ov = document.createElement('div');
@@ -490,7 +491,8 @@ function managerUI(onApply) {
         + 'padding:14px 20px;border-bottom:1px solid #2a3242;flex-wrap:wrap;">'
         + '<b style="font-size:18px">模组管理器</b>'
         + '<span style="color:#9ab;font-size:12px">左侧双击启用 | 右侧上=先加载'
-        + '(低优先级,可被覆盖) 下=后加载(高优先级,覆盖前者) | 点选后 ↑↓ 方向键调整'
+        + '(低优先级,可被覆盖) 下=后加载(高优先级,覆盖前者) | 点选后 ←→ 键'
+        + '或下方按钮移栏, ↑↓ 方向键调整顺序, Enter 应用, Esc 返回'
         + '</span>'
         + '<button id="mmBack" style="margin-left:auto;background:#556;color:#fff;'
         + 'border:0;border-radius:4px;padding:8px 16px;cursor:pointer">返回</button>'
@@ -501,8 +503,14 @@ function managerUI(onApply) {
         + '<button id="mmApply" style="background:#2d7a3a;color:#fff;border:0;'
         + 'border-radius:4px;padding:10px 26px;font-size:15px;cursor:pointer">'
         + '应用</button>'
+        + '<button id="mmToR" title="把选中的模组移到右侧(加载)" '
+        + 'style="background:#334;color:#dfe;border:0;border-radius:4px;'
+        + 'padding:10px 16px;font-size:16px;cursor:pointer">→</button>'
         + '<span style="color:#789;font-size:12px">应用成功后立即生效(不刷新页面)</span>'
-        + '<div id="mmMsg" style="font-size:13px;flex:1;min-width:200px"></div></div>';
+        + '<div id="mmMsg" style="font-size:13px;flex:1;min-width:200px"></div>'
+        + '<button id="mmToL" title="把选中的模组移回左侧(卸载)" '
+        + 'style="background:#334;color:#dfe;border:0;border-radius:4px;'
+        + 'padding:10px 16px;font-size:16px;cursor:pointer">←</button></div>';
     document.body.appendChild(ov);
     const body = ov.querySelector('#mmBody'), msg = ov.querySelector('#mmMsg');
     const mkPane = (title, el) => {
@@ -546,6 +554,8 @@ function managerUI(onApply) {
             + 'outline:none;';
         row.onfocus = () => { row.style.background = '#232c40'; };
         row.onblur = () => { row.style.background = '#1a2030'; };
+        if (sel === id)   // 点选高亮: 内描边不受 focus/blur 背景切换影响
+            row.style.boxShadow = 'inset 0 0 0 2px #6c6';
         if (idx !== undefined) {
             const n = document.createElement('div');
             n.textContent = String(idx + 1);
@@ -570,11 +580,13 @@ function managerUI(onApply) {
         left.innerHTML = ''; rightEl.innerHTML = '';
         for (const id of ids) if (!right.includes(id)) {
             const row = mkRow(id);
+            row.onclick = () => { sel = id; render(); };
             row.ondblclick = () => { right.push(id); render(); };
             left.appendChild(row);
         }
         right.forEach((id, i) => {
             const row = mkRow(id, i);
+            row.onclick = () => { sel = id; render(); };
             row.ondblclick = () => { right.splice(i, 1); render(); };   // 双击移回左侧
             const bs = 'width:30px;height:30px;flex:none;border:0;border-radius:4px;'
                 + 'background:#334;color:#dfe;cursor:pointer;font-size:15px;';
@@ -597,6 +609,42 @@ function managerUI(onApply) {
         });
     };
     render();
+    /* 点选 + 方向箭头移栏: → 加载(左->右), ← 卸载(右->左) */
+    ov.querySelector('#mmToR').onclick = () => {
+        if (!sel) { msg.textContent = '请先点选一个模组'; return; }
+        if (!right.includes(sel)) { right.push(sel); sel = null; render(); }
+    };
+    ov.querySelector('#mmToL').onclick = () => {
+        if (!sel) { msg.textContent = '请先点选一个模组'; return; }
+        const i = right.indexOf(sel);
+        if (i >= 0) { right.splice(i, 1); sel = null; render(); }
+    };
+    /* 键盘绑定: ←/→ 移栏(加载/卸载), Enter 应用, Esc 返回 */
+    const onKey = ev => {
+        if (!document.body.contains(ov)) {   // 面板已关: 摘除监听防残留
+            document.removeEventListener('keydown', onKey);
+            return;
+        }
+        if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+            ev.preventDefault();
+            if (!sel) { msg.textContent = '请先点选一个模组'; return; }
+            const i = right.indexOf(sel);
+            if (ev.key === 'ArrowRight' && i < 0) {
+                right.push(sel); sel = null; render();
+            }
+            if (ev.key === 'ArrowLeft' && i >= 0) {
+                right.splice(i, 1); sel = null; render();
+            }
+        } else if (ev.key === 'Enter') {
+            ev.preventDefault();
+            ov.querySelector('#mmApply').click();
+        } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            document.removeEventListener('keydown', onKey);
+            ov.querySelector('#mmBack').click();
+        }
+    };
+    document.addEventListener('keydown', onKey);
     ov.querySelector('#mmBack').onclick = () => {
         ov.remove();
         if (app) app.style.display = '';
