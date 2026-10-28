@@ -10,7 +10,7 @@
  *    rules      声明式规则(层归属/重叠/预览/变量), 深合并进 Core.rules
  *    patches    补丁: 覆盖或 wrap 包裹 Core 上的任意底层函数,
  *               'game.方法名' 可覆盖游戏类的任意方法(含 GUI 绘制)
- *    hooks      链式判定钩子(update 每回合 / onShot 落点 / evaluate 摆放校验)
+ *    hooks      链式判定钩子(预留: 引擎已装载但当前未接线, 不生效)
  *    observe    观察钩子(result: 每炮结算通知, 只读统计/触发副作用)
  *  }
  */
@@ -55,7 +55,8 @@ g.ModEngine.registerMod('mod_example', {
     objects: [
         { name: 'drone', label: '无人机', img: '1.png', placeable: true,
           shape: [[0, 0], [0, 1]], adj: [0, 0] },
-        /* 不可摆放物示例(placeable:false): 不进物体坞, 由钩子管理 ——
+        /* 不可摆放物示例(placeable:false): 不进物体坞 —— 注意底层专用槽位
+         * (flySpawn/flyWander/flyHit)当前只服务 fly; 其他隐藏物需自给逻辑
          * { name: 'mine', label: '水雷', img: '1.png', placeable: false,
          *   hidden: true, shape: [[0, 0]] }, */
     ],
@@ -89,16 +90,13 @@ g.ModEngine.registerMod('mod_example', {
             // 跨层共格白名单(可选): [['drone','tree']] 允许 drone 与 tree 跨层共格
             // crossLayer: [ ['drone','tree'] ],
         },
+        /* preview/place 是预留声明位: 引擎会合并存储 preview, 但当前
+         * 预览标红直接由判定结果驱动, 不消费这些开关 —— 写上无害, 别指望生效 */
         preview: {
-            overlapCells: true,      // 同层重叠格标红
-            noSupportCells: true,    // 悬空格标红
-            treeRootCells: true,     // 树根离地标红
-            hookRejectCells: true,   // evaluate 的 rejectCells 标红
+            overlapCells: true,      // 预留
+            noSupportCells: true,    // 预留
         },
-        place: {
-            insideShape: true,       // 占格必须落在 mapshape=1 内(若配置 mapshape)
-            maxItems: 2,             // 可摆放物体数上限
-        },
+        // place: { insideShape: true, maxItems: 2 },   // 预留: 引擎尚未合并此区
     },
 
     /* ============ 补丁(patches) ============
@@ -138,8 +136,8 @@ g.ModEngine.registerMod('mod_example', {
         'game.drawMine': { wrap: prev => function () {
             const r = prev.apply(this, arguments);   // 先照常绘制
             try {
-                const cv = document.getElementById('mineCv')
-                    || (this.mineCv || null);
+                const cv = this.mineC            // 我方画布(Game 属性真名)
+                    || document.getElementById('mineC') || null;
                 if (cv && cv.getContext) {
                     const ctx = cv.getContext('2d');
                     ctx.save();
@@ -157,60 +155,20 @@ g.ModEngine.registerMod('mod_example', {
          * 'game._battleFlash': function () { ... }  // 完全替换, 不调原实现 */
     },
 
-    /* ============ 链式判定钩子(hooks) ============
-     * update(ctx): 权威端每次开火结算后调用(每回合) —— 不可摆放物/状态机;
-     *   ctx = { board, uids, flyOf(uid)->{r,c}|null, setFly(uid,r,c), random01() }
-     *   返回 { changed:true } 表示有状态变化(客户端会重绘)。
-     * onShot(ctx): 每炮落点判定链(与服务器权威同源):
-     *   ctx = { shooter, target, r, c, flyOf(target) }
-     *   返回 { hit:true, kills:true, res:'sunk', reason } 即接管本炮结果;
-     *   返回 { hit:false }/undefined -> 交给后续钩子/常规判定。
-     * evaluate(ctx): 摆放校验链(预览红格联动):
-     *   ctx = { board, objs, layerOf, touches, fullyOn, cellsOf, vars }
-     *   返回 { ok:false, rejectCells:[[r,c]...] } -> 对应格标红且禁止摆放。 */
-    hooks: {
-        /* 演示: 每回合给"mine"不可摆放物做随机游走(与苍蝇同款接口) */
-        update(ctx) {
-            for (const uid of ctx.uids) {
-                const m = ctx.flyOf(uid);          // 这里复用 flyOf 槽位演示
-                if (!m) continue;
-                const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-                const d = dirs[Math.floor(ctx.random01() * 4)];
-                const nr = m.r + d[0], nc = m.c + d[1];
-                if (nr >= 0 && nr < ctx.board.length
-                    && nc >= 0 && nc < ctx.board.length)
-                    ctx.setFly(uid, nr, nc);
-            }
-            return { changed: true };
-        },
-        /* 演示: 落点在(0,0)时报" reefs 击中"(不接管结果, 仅演示返回格式) */
-        onShot(ctx) {
-            if (ctx.r === 0 && ctx.c === 0)
-                return { hit: false, note: '礁区(演示钩子被调用)' };
-            return { hit: false };
-        },
-        /* 演示: 两个"点组"物体任意占格至少隔 1 格(切比雪夫距离>=2) */
-        evaluate(ctx) {
-            const a = ctx.objs.find(o => o.key === '1' && o.placed);
-            const b = ctx.objs.find(o => o.key === '2' && o.placed);
-            if (!a || !b) return { ok: true };
-            for (const pa of ctx.cellsOf(a))
-                for (const pb of ctx.cellsOf(b)) {
-                    const d = Math.max(Math.abs(pa[0] - pb[0]),
-                        Math.abs(pa[1] - pb[1]));
-                    if (d < 2)
-                        return { ok: false, rejectCells: [pa, pb] };
-                }
-            return { ok: true };
-        },
-    },
+    /* ============ 链式判定钩子(hooks) —— 预留接口, 当前不生效 ============
+     * 引擎会把 hooks 装进 Core.hookUpdate/hookOnShot/hookEvaluate 链,
+     * 但当前版本客户端/服务器都没有消费点 —— 写了不报错, 也不生效。
+     * 现阶段请用等效替代: patches.canPlace(摆放判定)/patches.genTerrain
+     * (地形)/patches['game.*'](任意回合与 GUI 方法)/observe.result(结算)。 */
+    hooks: {},
 
     /* ============ 观察钩子(observe) ============
-     * result(res, game): 每炮结算后通知(只读, 勿改 res) ——
-     *   可用于成就/统计/外部播报。game 为本端 Game 实例。 */
+     * result(ctx): 每炮结算后通知(只读, 勿改 res) ——
+     *   引擎以【单参数】ctx = { res: 结算对象, game: Game 实例 } 调用。 */
     observe: {
-        result(res, game) {
+        result(ctx) {
             // 示例: 射手击中时在控制台留痕(演示用, 正式模组可静默)
+            const res = ctx && ctx.res;
             if (res && res.hit && typeof console !== 'undefined')
                 console.log('[mod_example] 命中 @', res.r, res.c);
         },
