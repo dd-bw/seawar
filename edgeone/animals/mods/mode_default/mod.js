@@ -80,5 +80,20 @@ g.ModEngine.registerMod('mode_default', {
         preview: { overlapCells: true, noSupportCells: true, treeRootCells: true },
         vars: {},
     },
+
+    patches: {
+        /* ---- 胜利奖杯(本模组专属演出) ----
+         * 🏆 在赢家名条上方淡入放大后呆住, 常驻直到退出对战
+         * (_backToMenu 统一清理 .winTrophy)。挂在标准模组:
+         * 未装 mode_default 的模组组合(如现代战争)不显示奖杯。 */
+        'game._endGame': { wrap: prev => function (msg, winnerUid) {
+            const r = prev.apply(this, arguments);
+            try {
+                if (winnerUid && typeof this._crownFly === 'function')
+                    this._crownFly(winnerUid);   // 播完常驻赢家名条上方
+            } catch (e) { /* 演出层异常不影响对局 */ }
+            return r;
+        } },
+    },
 });
 })(typeof window !== 'undefined' ? window : global);
