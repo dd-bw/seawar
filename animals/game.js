@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.28-16';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.29-23';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -65,7 +65,7 @@ function _modsBarRender() {
  * 文件夹重新部署即识别); file:// 双击(fetch 被 CORS 禁)静默跳过 fetch,
  * 用内置清单 + 曾在 HTTP 下学到的清单(localStorage)兜底(离线可用) */
 const _MODS_BUILTIN = ['mode_default', 'fly_mod', 'mod_example', 'bigmap',
-  'fly_deathrattle', 'mod_modern'];
+  'fly_deathrattle', 'mod_modern', 'math_disguise'];
 
 /* file:// 探测: fetch 只在 http(s) 下有意义(file:// 下全被 CORS 拦,
  * 试了也是一串报错) */
@@ -241,6 +241,16 @@ function _resetUIForMods(C) {
       el.style.display = 'none';
     }
   }
+
+  /* 9. 模组界面残留清理(通用约定): 带 data-mod-ui 标记的元素移除,
+   * 改名/占位符/页面标题还原 —— 伪装类模组卸载后不留痕迹 */
+  for (const el of document.querySelectorAll('[data-mod-ui]')) el.remove();
+  for (const el of document.querySelectorAll('[data-orig-label]'))
+    el.textContent = el.dataset.origLabel;
+  for (const el of document.querySelectorAll('[data-orig-placeholder]'))
+    el.placeholder = el.dataset.origPlaceholder;
+  if (document.body && document.body.dataset.origTitle)
+    document.title = document.body.dataset.origTitle;
 }
 
 /* 重建物体坞: 清空旧画布并按当前 OBJECTS 重建 */

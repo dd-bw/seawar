@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.28-16c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.29-23c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -65,7 +65,7 @@ function _modsBarRender() {
  * 文件夹重新部署即识别); file:// 双击(fetch 被 CORS 禁)静默跳过 fetch,
  * 用内置清单 + 曾在 HTTP 下学到的清单(localStorage)兜底(离线可用) */
 const _MODS_BUILTIN = ['mode_default', 'fly_mod', 'mod_example', 'bigmap',
-  'fly_deathrattle', 'mod_modern'];
+  'fly_deathrattle', 'mod_modern', 'math_disguise'];
 
 /* file:// 探测: fetch 只在 http(s) 下有意义(file:// 下全被 CORS 拦,
  * 试了也是一串报错) */
@@ -184,6 +184,83 @@ function _modsBoot(forcedDirs) {
   /* ============ 完整 UI 复位(防模组切换残留) ============ */
   _resetUIForMods(C);
 }
+/* ============ UI 完整复位函数 ============
+ * 模组热应用后调用: 恢复背景色、按钮显隐、canvas 尺寸、dock、shipbar、
+ * 玩家面板、标题栏等所有可能被模组补丁修改的 UI 状态。 */
+function _resetUIForMods(C) {
+  const _txt = (id, s) => { const el = $(id); if (el) el.textContent = s; };
+  const cfg = C && C.config || {};
+  const boardSize = (cfg.boardSize | 0) || 10;
+  const cell = (cfg.cell | 0) || 36;
+  const empty = !OBJECTS.length;
+
+  /* 1. 画布尺寸 */
+  const mc = $('mineC');
+  if (mc) { mc.width = boardSize * cell; mc.height = boardSize * cell; }
+
+  /* 2. 背景色恢复默认(绿色系) */
+  document.body.style.background = '';
+  const app = $('app');
+  if (app) app.style.background = '';
+
+  /* 3. 大厅按钮显隐(空内容门控) */
+  for (const id of ['btnJoin', 'btnLanJoin', 'btnAi', 'btnHs', 'hsCount']) {
+    const el = $(id);
+    if (el) el.style.display = empty ? 'none' : '';
+  }
+
+  /* 4. 船坞区(shipbar)重置: 确认部署按钮状态、显隐 */
+  const sb = $('shipbar');
+  if (sb) {
+    sb.classList.add('hidden');   // 默认隐藏, 游戏阶段由 _show 控制
+    const cb = $('confirmBtn');
+    if (cb) { cb.disabled = true; cb.textContent = '确认部署'; }
+  }
+
+  /* 5. 物体坞: 清空重建(防残留图标) */
+  _rebuildDock();
+
+  /* 6. 玩家面板/标题栏重置 */
+  _txt('mineTitle', '我的地图(部署/对方攻击记录)');
+  _txt('roomNo', '');
+  _txt('names', '');
+  _txt('myInfo', '');
+
+  /* 7. 状态栏提示 */
+  if (window.game && window.game.setStatus)
+    window.game.setStatus(empty
+      ? '未启用任何模组: 点击"模组"装配后再开始'
+      : '已启用模组: ' + (MODS.list || []).join(', '));
+
+  /* 8. 清除可能残留的对局覆盖层/动画层 */
+  for (const id of ['mineC', 'hsOv', 'roleDlg', 'modsPanel']) {
+    const el = $(id);
+    if (el) {
+      if (id === 'mineC') continue; // 保留画布
+      el.style.display = 'none';
+    }
+  }
+
+  /* 9. 模组界面残留清理(通用约定): 带 data-mod-ui 标记的元素移除,
+   * 改名/占位符/页面标题还原 —— 伪装类模组卸载后不留痕迹 */
+  for (const el of document.querySelectorAll('[data-mod-ui]')) el.remove();
+  for (const el of document.querySelectorAll('[data-orig-label]'))
+    el.textContent = el.dataset.origLabel;
+  for (const el of document.querySelectorAll('[data-orig-placeholder]'))
+    el.placeholder = el.dataset.origPlaceholder;
+  if (document.body && document.body.dataset.origTitle)
+    document.title = document.body.dataset.origTitle;
+}
+
+/* 重建物体坞: 清空旧画布并按当前 OBJECTS 重建 */
+function _rebuildDock() {
+  const wrap = $('dockWrap');
+  if (!wrap) return;
+  for (const c of [...wrap.querySelectorAll('canvas')]) c.remove();
+  if (!window.game || typeof window.game._buildDock !== 'function') return;
+  window.game._buildDock();
+}
+
 /* 管理器"应用": 不刷新页面, 热重建 Core 与游戏实例(对局中拒绝) */
 function _modsHotApply(order) {
   try {
