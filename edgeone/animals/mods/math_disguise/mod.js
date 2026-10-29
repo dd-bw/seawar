@@ -29,10 +29,19 @@ g.ModEngine.registerMod('math_disguise', {
     meta: {
         name: '数学伪装',
         apiVersion: 2,
+        icon: 'icon.png',   // 封面: 平面直角坐标系(xy 轴/原点/两轴单位刻度)
         defaultOn: false,
-        desc: '界面整体伪装成数学练习卷: 大坐标系与 y=√3x+b 图像(拖动条)/'
-            + '棋盘虚线格+中央坐标系/标记改圆点/物体改几何图形(含物体坞)/'
-            + '按钮改点; 纯显示层, 不改任何玩法与判定。',
+        desc: '界面整体伪装成数学练习卷(纯显示层, 玩法与判定零改动, 卸载零残留)。'
+            + '功能: ① 主菜单大坐标系 + y=√3x+b 直线(b 拖动条, 对局中自动隐藏); '
+            + '② 轮战人数 = b 向下取整(2~5 人); '
+            + '③ 棋盘海陆格虚线边框, 陆地格中心+四角圆点、海洋无点, 每板中央坐标系; '
+            + '④ 物体/物体坞/拖拽预览改带阴影几何图形: 猴=拱门 火=半椭圆 '
+            + '树=5段斜线 章=方块 鱿=折线 苍蝇=圆圈; '
+            + '⑤ 打击点黑色小点: 叉(命中)大且靠下, 圈(未中)小且靠上; '
+            + '⑥ 所有按钮变圆点(可按区域不变, 管理器不受影响); '
+            + '⑦ 交接页=全背景坐标系+(n,0)玩家点+y=ax²+bx+c 三滑条'
+            + '(a=0,c=0,b=10 确认), 左上退出点; '
+            + '⑧ 无动画(含亡语炮即时结算)/无 emoji 环/无文字提示。',
     },
     requires: ['mode_default'],
 
@@ -152,6 +161,12 @@ g.ModEngine.registerMod('math_disguise', {
                 return;
             } catch (e) { /* 异常退回原实现 */ }
             return prev.apply(this, arguments);
+        } },
+
+        /* ---- 轮战人数 = b 滑条向下取整(2~5 人) ---- */
+        'game.startHotseat': { wrap: prev => function (n) {
+            const cnt = Math.max(2, Math.min(8, Math.floor(BVAL) || 2));
+            return prev.call(this, cnt);
         } },
 
         /* ---- 不写"玩家n"、去"轮到谁"横幅(标题留空) ---- */
@@ -321,6 +336,7 @@ function disguiseUI() {
         st.textContent = 'body{background:#fbfcfe !important}'
             + '#app{background:transparent !important}'
             + '#modsBar{display:none !important}'
+            + '#status{display:none !important}'
             + '#inName,#inRoom,#hsCount{display:none !important}'
             + '#app b{display:none !important}'
             + '#app button{border:none !important;background:transparent '
@@ -505,12 +521,12 @@ function dotMarks(ctx, moves, skip) {
         const [r, c] = key.split(',').map(Number);
         const cell = CELL0();
         const x = c * cell, y = r * cell;
-        /* 叉(命中)靠下, 圈(未中)靠上 —— 普通圆点, 无高亮 */
-        ctx.fillStyle = '#ff2422';
+        /* 叉(命中)靠下且点更大, 圈(未中)靠上且点更小 */
+        ctx.fillStyle = '#1a1a1a';
         ctx.beginPath();
         ctx.arc(x + cell / 2,
           y + (res === 'hit' ? cell * 0.66 : cell * 0.32),
-          Math.max(3, cell * 0.13), 0, 7);
+          Math.max(2, cell * (res === 'hit' ? 0.13 : 0.06)), 0, 7);
         ctx.fill();
     }
     ctx.restore();
@@ -674,6 +690,12 @@ function handoffMask(game) {
     ov.style.background = '#fbfcfe';   // 部署页同款素白背景
     ov.style.color = '#345';
     ov.style.backdropFilter = 'none';
+    /* 文字提示("请把设备交给…"等)全部隐藏 */
+    for (const el of [...ov.children]) {
+        if (el.tagName === 'DIV' && (el.textContent || '')
+            .indexOf('请把设备交给') >= 0)
+            el.style.display = 'none';
+    }
     /* 原按钮(确认/退出)全部隐藏 */
     const btns = [...ov.querySelectorAll('button')];
     const okBtn = btns.find(b =>
@@ -686,21 +708,89 @@ function handoffMask(game) {
         d.style.cssText = 'position:absolute;left:10px;top:10px;width:26px;'
             + 'height:26px;padding:0;border:none;cursor:pointer;'
             + 'border-radius:50%;background:radial-gradient(circle,'
-            + '#4a5b73 40%,transparent 42%);';
+            + '#4a5b73 40%,transparent 42%);z-index:2;';
         d.onclick = () => { try { game._exitGame(); } catch (e) {} };
         ov.appendChild(d);
     }
+    /* 全背景大坐标系: 标 (n,0) 点 —— n = 第 n 号玩家 */
+    const V = { a: 1, b: 0, c: 1 };   // 初始 a=1,b=0,c=1(非确认组合)
+    let bg = ov.querySelector('#hsHandoffCS');
+    if (!bg) {
+        bg = document.createElement('canvas');
+        bg.id = 'hsHandoffCS';
+        bg.setAttribute('data-mod-ui', 'math_disguise');
+        bg.style.cssText = 'position:absolute;inset:0;width:100%;'
+            + 'height:100%;z-index:0;pointer-events:none;';
+        ov.appendChild(bg);
+    }
+    const drawH = () => {
+        bg.width = ov.clientWidth || window.innerWidth;
+        bg.height = ov.clientHeight || window.innerHeight;
+        const ctx = bg.getContext('2d');
+        const W = bg.width, H = bg.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.strokeStyle = '#e2e8f2'; ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = 0; x <= W; x += 40) {
+            ctx.moveTo(x + .5, 0); ctx.lineTo(x + .5, H);
+        }
+        for (let y = 0; y <= H; y += 40) {
+            ctx.moveTo(0, y + .5); ctx.lineTo(W, y + .5);
+        }
+        ctx.stroke();
+        const cx = W / 2, cy = H / 2;
+        ctx.strokeStyle = '#8fa3bd'; ctx.fillStyle = '#8fa3bd';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(14, cy); ctx.lineTo(W - 8, cy);
+        ctx.moveTo(cx, H - 14); ctx.lineTo(cx, 8);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(W - 8, cy); ctx.lineTo(W - 16, cy - 4);
+        ctx.lineTo(W - 16, cy + 4); ctx.closePath();
+        ctx.moveTo(cx, 8); ctx.lineTo(cx - 4, 16);
+        ctx.lineTo(cx + 4, 16); ctx.closePath();
+        ctx.fill();
+        ctx.font = '12px sans-serif';
+        ctx.fillText('x', W - 22, cy - 8);
+        ctx.fillText('y', cx + 8, 18);
+        /* (n,0) 点: n = 第 n 号玩家(hs.idx 从 0 计) */
+        const n = (game.hs && typeof game.hs.idx === 'number')
+          ? game.hs.idx + 1 : 1;
+        const px = cx + n * 40;
+        ctx.fillStyle = '#c2452e';
+        ctx.beginPath();
+        ctx.arc(px, cy, 6, 0, 7);
+        ctx.fill();
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillText('(' + n + ',0)', px - 14, cy - 12);
+        /* y = ax^2 + bx + c 抛物线(全背景) + 解析式(右上) */
+        ctx.strokeStyle = '#35619e';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        let first = true;
+        for (let px2 = 0; px2 <= W; px2 += 3) {
+            const xx = (px2 - cx) / 40;
+            const yy = V.a * xx * xx + V.b * xx + V.c;
+            const py = cy - yy * 20;
+            if (py < -40 || py > H + 40) { first = true; continue; }
+            if (first) { ctx.moveTo(px2, py); first = false; }
+            else ctx.lineTo(px2, py);
+        }
+        ctx.stroke();
+        ctx.fillStyle = '#35619e';
+        ctx.fillText('y=' + V.a.toFixed(1) + 'x²+' + V.b.toFixed(1)
+          + 'x+' + V.c.toFixed(1), W - 230, 30);
+    };
+    drawH();
     /* 确认方案: 坐标系 + y=ax^2+bx+c 三滑条; a=0,c=0,b=10 即确认 */
     if (ov.querySelector('#hsAbc')) return;
     const w = document.createElement('div');
     w.id = 'hsAbc';
-    w.style.cssText = 'display:flex;flex-direction:column;align-items:'
-        + 'center;gap:8px;margin-top:18px;';
-    const cv = document.createElement('canvas');
-    cv.width = 240; cv.height = 170;
-    cv.style.cssText = 'border:1px solid #dde;background:#fff;';
-    w.appendChild(cv);
-    const V = { a: 1, b: 0, c: 0 };   // 默认非确认组合
+    /* 下移让出 x 轴: a 行约在 y=-1(轴下一格), b/c 依次向下 */
+    w.style.cssText = 'position:absolute;left:50%;top:calc(50% + 34px);'
+        + 'transform:translateX(-50%);z-index:1;display:flex;'
+        + 'flex-direction:column;align-items:center;gap:8px;';
     const mk = (label) => {
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;align-items:center;gap:8px;'
@@ -719,53 +809,16 @@ function handoffMask(game) {
         row.append(lab, sl);
         w.appendChild(row);
     };
-    const draw = () => {
-        const ctx = cv.getContext('2d');
-        const W = cv.width, H = cv.height;
-        ctx.clearRect(0, 0, W, H);
-        ctx.strokeStyle = '#e2e8f2'; ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let x = 0; x <= W; x += 20) {
-            ctx.moveTo(x + .5, 0); ctx.lineTo(x + .5, H);
-        }
-        for (let y = 0; y <= H; y += 20) {
-            ctx.moveTo(0, y + .5); ctx.lineTo(W, y + .5);
-        }
-        ctx.stroke();
-        ctx.strokeStyle = '#8fa3bd'; ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(10, H / 2); ctx.lineTo(W - 6, H / 2);
-        ctx.moveTo(W / 2, H - 8); ctx.lineTo(W / 2, 6);
-        ctx.stroke();
-        /* y = ax^2 + bx + c (x 映射画布, 值域放大 8 倍绘制) */
-        ctx.strokeStyle = '#35619e'; ctx.lineWidth = 2;
-        ctx.beginPath();
-        let first = true;
-        for (let px = 0; px <= W; px += 3) {
-            const xx = (px - W / 2) / 20;
-            const yy = V.a * xx * xx + V.b * xx + V.c;
-            const py = H / 2 - yy * 8;
-            if (py < -30 || py > H + 30) { first = true; continue; }
-            if (first) { ctx.moveTo(px, py); first = false; }
-            else ctx.lineTo(px, py);
-        }
-        ctx.stroke();
-        ctx.fillStyle = '#35619e';
-        ctx.font = 'bold 12px sans-serif';
-        ctx.fillText('y=' + V.a.toFixed(1) + 'x²+' + V.b.toFixed(1)
-          + 'x+' + V.c.toFixed(1), 8, 14);
-    };
     const sync = () => {
         if (Math.abs(V.a) < 1e-9 && Math.abs(V.c) < 1e-9
             && Math.abs(V.b - 10) < 1e-9) {
             if (okBtn) { try { okBtn.click(); } catch (e) {} }
             return;
         }
-        draw();
+        drawH();
     };
     mk('a'); mk('b'); mk('c');
     ov.appendChild(w);
-    draw();
 }
 
 /* ---------- 亡语炮即时结算(动画删除): 逐格应用+收尾 ---------- */
