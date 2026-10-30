@@ -22,7 +22,7 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 2. 退出对局，拦截原版大厅
+        // 2. 退出对局，拦截原版厅
         'game._backToMenu': { wrap: prev => function(reason) {
             const r = prev.apply(this, arguments);
             try { 
