@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.29-31';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.30-5';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -65,7 +65,7 @@ function _modsBarRender() {
  * 文件夹重新部署即识别); file:// 双击(fetch 被 CORS 禁)静默跳过 fetch,
  * 用内置清单 + 曾在 HTTP 下学到的清单(localStorage)兜底(离线可用) */
 const _MODS_BUILTIN = ['mode_default', 'fly_mod', 'mod_example', 'bigmap',
-  'fly_deathrattle', 'mod_modern', 'math_disguise'];
+  'fly_deathrattle', 'mod_modern', 'math_disguise', 'skill_mod'];
 
 /* file:// 探测: fetch 只在 http(s) 下有意义(file:// 下全被 CORS 拦,
  * 试了也是一串报错) */
@@ -195,9 +195,13 @@ function _resetUIForMods(C) {
   const cell = (cfg.cell | 0) || 36;
   const empty = !OBJECTS.length;
 
-  /* 1. 画布尺寸 */
+  /* 1. 画布尺寸(含敌方/AI 画布: 面板可能复用旧 DOM) */
   const mc = $('mineC');
   if (mc) { mc.width = boardSize * cell; mc.height = boardSize * cell; }
+  for (const cv of document.querySelectorAll('#players canvas')) {
+    cv.width = boardSize * cell;
+    cv.height = boardSize * cell;
+  }
 
   /* 2. 背景色恢复默认(绿色系) */
   document.body.style.background = '';
@@ -2124,10 +2128,26 @@ class Game {
   /* ==================== 六、玩家面板 ==================== */
   _layoutGrid() {
     const wrap = $('players');
-    const avail = $('playersWrap').clientWidth || 600;
-    const per = Math.max(1, Math.min(3,
-      Math.floor(avail / (A_BOARD * CELL + 20))));
+    if (!wrap) return;
+    /* 视口宽度: 缩放/窗口变化都准确, 面板隐藏时也有效
+     * (playersWrap 隐藏时 clientWidth=0 会误判成一排一个) */
+    const avail = Math.max(600, (document.documentElement.clientWidth
+      || window.innerWidth || 600) - 40);
+    /* 按网页宽度尽可能一排多图; 每板预留 50px 间距,
+     * 保证 emoji 环等贴边元素不与相邻海图挤压 */
+    const need = A_BOARD * CELL + 50;
+    const per = Math.max(1, Math.floor(avail / need));
     wrap.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0,1fr))';
+    console.log('[layout] 海图网格: 可用=' + avail + 'px 每板=' + need
+      + 'px 列数=' + per);
+    /* 网页宽度/缩放变化即时刷新布局(缩小也适应) */
+    if (typeof window !== 'undefined' && !window._lgResizeBound) {
+      window._lgResizeBound = true;
+      window.addEventListener('resize', () => {
+        if (window.game && typeof window.game._layoutGrid === 'function')
+          window.game._layoutGrid();
+      });
+    }
   }
 
   _refreshPlayers() {
@@ -2625,11 +2645,34 @@ class Game {
   _hsPanel() {
     const bd = $('boards');
     let wrap = $('hsWrap');
+    const need = A_BOARD * CELL + 50;
+    const avail = Math.max(600, (document.documentElement.clientWidth
+      || window.innerWidth || 600) - 40);
+    const per = Math.max(1, Math.floor(avail / need));
     if (!wrap) {
       wrap = document.createElement('div');
       wrap.id = 'hsWrap';
-      wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:44px;'
-        + 'justify-content:center;align-items:flex-start;padding:8px;';
+      wrap.style.cssText = 'display:grid;gap:44px;justify-content:center;'
+        + 'align-items:flex-start;padding:8px;';
+    }
+    wrap.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0,1fr))';
+    console.log('[hsLayout] 轮战海图网格: 可用=' + avail + 'px 每板='
+      + need + 'px 列数=' + per);
+    /* 网页宽度/缩放变化即时刷新(仅改列数, 不重建板子) */
+    if (typeof window !== 'undefined' && !window._hsGridBound) {
+      window._hsGridBound = true;
+      window.addEventListener('resize', () => {
+        const w2 = document.getElementById('hsWrap');
+        if (!w2 || !window.game || !window.game.hs) return;
+        const a2 = Math.max(600,
+          (document.documentElement.clientWidth
+            || window.innerWidth || 600) - 40);
+        const p2 = Math.max(1, Math.floor(a2
+          / (A_BOARD * CELL + 50)));
+        w2.style.gridTemplateColumns = 'repeat(' + p2
+          + ', minmax(0,1fr))';
+        console.log('[hsLayout] 缩放重排: 列数=' + p2);
+      });
     }
     wrap.innerHTML = '';
     this.hs.boards = [];
