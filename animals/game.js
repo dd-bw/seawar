@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.30-5';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.31-7';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -58,6 +58,24 @@ function _modsBarRender() {
     // 不预先 append: 加载失败(404/损坏)时不闪"损坏图片"标志,
     // onerror 把格子刷成纯黑占位; 加载成功才由 onload 放入
     bar.appendChild(cell);
+  }
+  /* 对战模式: 图标条放"联机动物"右侧随滚动; 主界面保持左上角固定 */
+  const g2 = (typeof window !== 'undefined' && window.game) || null;
+  const inGame = !!(g2 && g2.phase && g2.phase !== 'menu');
+  const tb = $('topbar');
+  const title = tb ? tb.querySelector('b') : null;
+  if (inGame && title) {
+    bar.style.position = 'static';
+    bar.style.left = ''; bar.style.top = '';
+    bar.style.zIndex = '1';
+    if (bar.parentElement !== tb || bar.previousSibling !== title)
+      tb.insertBefore(bar, title.nextSibling);
+  } else {
+    bar.style.position = 'fixed';
+    bar.style.left = '8px'; bar.style.top = '8px';
+    bar.style.zIndex = '490';
+    if (bar.parentElement !== document.body)
+      document.body.appendChild(bar);
   }
 }
 /* 模组自动发现: 优先服务器动态枚举(本地 /mods/list.json;
@@ -1247,6 +1265,7 @@ class Game {
     if (!this._deployCheck()) return;   // 未摆好/不合法: 不提交(Enter 同样拦截)
     this.phase = 'battle';
     $('shipbar').classList.add('hidden');
+    try { _modsBarRender(); } catch (e) {}   // 图标条随模式换位
     if (this.mode === 'net') {
       this.sess.markDeployed();
       this.sess.sendLimited({ t: 'deploy',
@@ -1475,6 +1494,7 @@ class Game {
     if (s.phase === 'battle' && this.phase === 'deploy') {
       this.phase = 'battle';
       $('shipbar').classList.add('hidden');
+      try { _modsBarRender(); } catch (e) {}   // 图标条随模式换位
     }
     if (s.phase === 'over' && this.phase === 'battle') {
       const w = s.winner;
@@ -1612,6 +1632,7 @@ class Game {
   }
 
   _exitGame() {
+    try { _modsBarRender(); } catch (e) {}   // 图标条还原主界面左上角
     if (this.mode === 'hs' && this.hs) this._hsCleanup();
     if (this.hb) { this.hb.stop(); this.hb = null; }
     if (this.sess && this.tp) {
@@ -2138,6 +2159,7 @@ class Game {
     const need = A_BOARD * CELL + 50;
     const per = Math.max(1, Math.floor(avail / need));
     wrap.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0,1fr))';
+    wrap.style.justifyContent = 'start';
     console.log('[layout] 海图网格: 可用=' + avail + 'px 每板=' + need
       + 'px 列数=' + per);
     /* 网页宽度/缩放变化即时刷新布局(缩小也适应) */
@@ -2652,7 +2674,7 @@ class Game {
     if (!wrap) {
       wrap = document.createElement('div');
       wrap.id = 'hsWrap';
-      wrap.style.cssText = 'display:grid;gap:44px;justify-content:center;'
+      wrap.style.cssText = 'display:grid;gap:44px;justify-content:start;'
         + 'align-items:flex-start;padding:8px;';
     }
     wrap.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0,1fr))';
@@ -2901,6 +2923,7 @@ class Game {
 
   _hsBattle() {
     this.phase = 'battle'; this.hs.turn = 0;
+    try { _modsBarRender(); } catch (e) {}   // 图标条随模式换位
     this._battleFlash();   // 开战 emoji 闪现淡出
     const ov = $('hsOv'); if (ov) ov.style.display = 'none';   // 收起交接遮罩
     this._hsShowStd(false);          // 开战: 收起标准双板, 显示公开多板

@@ -44,9 +44,10 @@ g.ModEngine.registerMod('skill_mod', {
         icon: 'icon.png',   // 封面: 金色闪电 + 打击点
         defaultOn: false,
         desc: '15×15 地图技能玩法: 每人能量条(海图下方大能量条; 开战10/'
-            + '每回合+1/上限30), 点击敌方海图放瞄准十字, 下方共用 5 技能'
-            + '(五子连珠4/炮3/雷霆大环5/地震8/陨石6)+结束回合; 可多次开火'
-            + '无连击; 未命中每圈给被打击者+1 能量; AI 同套规则。'
+            + '每回合+3/上限30), 点击敌方海图放瞄准十字, 每板能量条下共用 '
+            + '5 技能(五子连珠4/炮3/雷霆大环5/地震8/陨石6)+结束回合; '
+            + '攻击炮弹逐格错开爆炸, 未命中冒发光魔法粒子逐个给被打击者'
+            + '+1 能量; 可多次开火无连击; AI 同套规则。'
             + '仅线下轮战与单机 AI 生效。',
     },
     requires: ['mode_default'],
@@ -56,6 +57,53 @@ g.ModEngine.registerMod('skill_mod', {
     },
 
     patches: {
+        /* ---- 键盘: 1~5 放技能, 6 结束回合(能量/动画链校验在
+         * fireSkill/endTurnSkill 内部, 不足直接忽略) ---- */
+        'game._bindUI': { wrap: prev => function () {
+            const r = prev.apply(this, arguments);
+            try {
+                if (typeof window !== 'undefined'
+                    && !window._skKeyBound) {
+                    window._skKeyBound = true;
+                    if (!document.getElementById('skStatusStyle')) {
+                        const st = document.createElement('style');
+                        st.id = 'skStatusStyle';
+                        st.setAttribute('data-mod-ui', 'skill_mod');
+                        st.textContent = 'body.skOn #status'
+                          + '{display:none !important}';
+                        document.head.appendChild(st);
+                    }
+                    window.addEventListener('keydown', (e) => {
+                        const g2 = window.game;
+                        if (!g2 || typeof g2.fireSkill !== 'function')
+                            return;
+                        if (e.target && (e.target.tagName === 'INPUT'
+                            || e.target.tagName === 'TEXTAREA'))
+                            return;
+                        if (g2.phase !== 'battle' || !g2._skillOn
+                            || !g2._skillOn())
+                            return;
+                        const names = Object.keys(SKILLS);
+                        if (e.key >= '1' && e.key <= '5')
+                            g2.fireSkill(names[+e.key - 1]);
+                        else if (e.key === '6')
+                            g2.endTurnSkill();
+                    });
+                }
+            } catch (e) { /* 键盘绑定失败不影响本体 */ }
+            return r;
+        } },
+
+        /* ---- 退出对战: 状态栏文字提示还原 ---- */
+        'game._exitGame': { wrap: prev => function () {
+            const r = prev.apply(this, arguments);
+            try {
+                if (typeof document !== 'undefined' && document.body)
+                    document.body.classList.remove('skOn');
+            } catch (e) {}
+            return r;
+        } },
+
         /* ---- 点击 = 放瞄准十字(不直接开火) ---- */
         'game._hsClick': { wrap: prev => function (P, r, c) {
             try {
@@ -200,7 +248,7 @@ g.ModEngine.registerMod('skill_mod', {
             return r;
         } },
 
-        /* ---- 热座开战: 能量初始化 ---- */
+        /* ---- 热座开战: 能量初始化 + 立即刷新显示 ---- */
         'game._hsBattle': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
             try {
@@ -209,6 +257,16 @@ g.ModEngine.registerMod('skill_mod', {
                     for (const p of this.hs.order)
                         this._energy[p.uid] = 10;
                 }
+                this._syncSkillUI();   // 进对战立刻出能量条/按钮
+            } catch (e) {}
+            return r;
+        } },
+        /* ---- AI 开战(部署确认): 立即刷新显示 ---- */
+        'game.confirmDeploy': { wrap: prev => function () {
+            const r = prev.apply(this, arguments);
+            try {
+                if (this._skillOn && this._skillOn())
+                    this._syncSkillUI();
             } catch (e) {}
             return r;
         } },
@@ -249,7 +307,7 @@ g.ModEngine.registerMod('skill_mod', {
         },
         'game.fireSkill': function (name) {
             const SK = SKILLS[name];
-            if (!SK || this.phase !== 'battle') return;
+            if (!SK || this.phase !== 'battle' || this._skillBusy) return;
             const me = this._curUid();
             if (!me || this._energyOf(me) < SK.cost) return;
             const aim = this._aim;
@@ -262,50 +320,231 @@ g.ModEngine.registerMod('skill_mod', {
                 if (P.moves[aim.r + ',' + aim.c]) {
                     this._aim = null; this._hsDrawAll(); return;
                 }
-                this._addEnergy(me, -SK.cost);
-                let miss = 0;
-                for (const [dr, dc] of SK.cells) {
-                    const r = aim.r + dr, c = aim.c + dc;
-                    if (r < 0 || r >= N || c < 0 || c >= N) continue;
-                    if (P.moves[r + ',' + c]) continue;
-                    this._hsResolve(P, r, c, this._hsCur());
-                    if (P.moves[r + ',' + c] === 'miss') miss++;
-                }
-                this._addEnergy(P.uid, miss);   // 被打击者: 每圈 +1
+                const hb = this.hs.boards.find(q => q.P === P);
+                if (!hb || !hb.cv) return;
+                this._skillBusy = true;   // 动画链期间禁止再次开火/结束回合
+                this._addEnergy(me, -SK.cost);   // 扣费即时, 条缓变
                 this._aim = null;
-                this._hsDrawAll(); this._syncSkillUI();
+                const cells = SK.cells
+                  .map(([dr, dc]) => [aim.r + dr, aim.c + dc])
+                  .filter(([r, c]) => r >= 0 && r < N && c >= 0 && c < N
+                    && !P.moves[r + ',' + c]);
+                let landed = 0, flying = 0;
+                const done = () => {
+                    if (landed >= cells.length && flying <= 0) {
+                        this._skillBusy = false;
+                        this._hsDrawAll(); this._syncSkillUI();
+                    }
+                };
+                /* 炮弹从攻击方自己海图中心起飞 */
+                const shooterCv = (this.hs.boards
+                  .find(q => q.P === this._hsCur()) || {}).cv
+                  || this.mineC;
+                /* 亡语同款: 每隔 110ms 起飞一炮; 落地 = 结算->重绘(圈叉
+                 * 同帧出现)->爆炸; 未中的圈同帧冒粒子飞能量条 */
+                cells.forEach((rc2, i2) => {
+                    setTimeout(() => {
+                        if (this.phase !== 'battle'
+                            || !this._skillBusy) return;
+                        const [r, c] = rc2;
+                        const cv = hb.cv;
+                        const land = () => {
+                            this._hsResolve(P, r, c, this._hsCur());
+                            this._redrawBoard(cv);
+                            this._boomFx(cv, r, c);
+                            if (P.moves[r + ',' + c] === 'miss') {
+                                flying++;
+                                this._flyMissParticle(cv, r, c, P.uid,
+                                  () => { flying--; done(); });
+                            }
+                            landed++; done();
+                        };
+                        this._skillShell(shooterCv, cv, r, c, land);
+                    }, i2 * 110);
+                });
             } else if (this.mode === 'ai') {
                 if (!this.myTurn || this.busy || aim.uid !== 'ai') return;
                 if (this.myMoves[aim.r + ',' + aim.c]) {
                     this._aim = null; this.drawAll(); return;
                 }
+                const cv = this._enemyCanvas('ai');
+                if (!cv) return;
+                this._skillBusy = true;
                 this._addEnergy('me', -SK.cost);
-                let miss = 0;
-                for (const [dr, dc] of SK.cells) {
-                    const r = aim.r + dr, c = aim.c + dc;
-                    if (r < 0 || r >= N || c < 0 || c >= N) continue;
-                    if (this.myMoves[r + ',' + c]) continue;
-                    const res = this._resolveAICell(r, c);
-                    if (res === 'miss') miss++;
-                    if (res === 'fly') { this._aim = null; return; }
-                }
-                this._addEnergy('ai', miss);
-                if ((this.enemyObjs || [])
-                    .every(o => !o.placed || o.sunk())) {
-                    this._aim = null;
-                    this._endGame('你击沉了对方全部物体，获胜！', 'me');
-                    return;
-                }
-                if (this.flyOn) {
-                    this.myFly = this._wanderFly(this.myFly);
-                    this.aiFly = this._wanderFly(this.aiFly);
-                }
                 this._aim = null;
-                this.drawAll(); this._syncSkillUI();
+                const cells = SK.cells
+                  .map(([dr, dc]) => [aim.r + dr, aim.c + dc])
+                  .filter(([r, c]) => r >= 0 && r < N && c >= 0 && c < N
+                    && !this.myMoves[r + ',' + c]);
+                let landed = 0, flying = 0;
+                const done = () => {
+                    if (landed >= cells.length && flying <= 0) {
+                        this._skillBusy = false;
+                        if ((this.enemyObjs || [])
+                            .every(o => !o.placed || o.sunk())) {
+                            this._endGame('你击沉了对方全部物体，获胜！',
+                              'me');
+                            return;
+                        }
+                        if (this.flyOn) {
+                            this.myFly = this._wanderFly(this.myFly);
+                            this.aiFly = this._wanderFly(this.aiFly);
+                        }
+                        this.drawAll(); this._syncSkillUI();
+                    }
+                };
+                /* 亡语同款: 每隔 110ms 起飞一炮; 落地 = 结算->重绘(圈叉
+                 * 同帧出现)->爆炸; 未中的圈同帧冒粒子飞能量条 */
+                cells.forEach((rc2, i2) => {
+                    setTimeout(() => {
+                        if (this.phase !== 'battle'
+                            || !this._skillBusy) return;
+                        const [r, c] = rc2;
+                        const land = () => {
+                            const res = this._resolveAICell(r, c);
+                            this.drawAll();
+                            this._boomFx(cv, r, c);
+                            if (res === 'fly') {   // 打中苍蝇: 终局
+                                this._skillBusy = false;
+                                return;
+                            }
+                            if (res === 'miss') {
+                                flying++;
+                                this._flyMissParticle(cv, r, c, 'ai',
+                                  () => { flying--; done(); });
+                            }
+                            landed++; done();
+                        };
+                        /* 炮弹从我方海图中心起飞(自绘弹道, 落地即结算) */
+                        this._skillShell(this.mineC, cv, r, c, land);
+                    }, i2 * 110);
+                });
             }
         },
+        /* 魔法粒子: 发光(光环脉冲+亮核), 亡语同款节奏飞向能量条 */
+        'game._energyParticle': function (fromX, fromY, toEl, done) {
+            if (typeof document === 'undefined' || !toEl
+                || !toEl.getBoundingClientRect) {
+                if (done) done();
+                return;
+            }
+            if (!document.getElementById('skGlowStyle')) {
+                const st = document.createElement('style');
+                st.id = 'skGlowStyle';
+                st.setAttribute('data-mod-ui', 'skill_mod');
+                st.textContent = '@keyframes skGlowP{from{transform:'
+                  + 'translate(-50%,-50%) scale(1);opacity:.95}to{'
+                  + 'transform:translate(-50%,-50%) scale(1.5);'
+                  + 'opacity:.55}}';
+                document.head.appendChild(st);
+            }
+            const w = document.createElement('div');
+            /* 文档坐标(absolute): 中途滚动页面粒子也跟得住 */
+            const sx = (typeof window !== 'undefined'
+              ? window.scrollX : 0);
+            const sy = (typeof window !== 'undefined'
+              ? window.scrollY : 0);
+            w.style.cssText = 'position:absolute;left:' + fromX + 'px;top:'
+              + fromY + 'px;z-index:300;pointer-events:none;'
+              + 'transform:translate(-50%,-50%);transition:left .52s '
+              + 'ease-in,top .52s ease-in,opacity .52s ease-in;';
+            const halo = document.createElement('div');
+            halo.style.cssText = 'position:absolute;left:0;top:0;width:34px;'
+              + 'height:34px;border-radius:50%;transform:translate(-50%,'
+              + '-50%);background:radial-gradient(circle,rgba(190,255,140,'
+              + '.95) 0%,rgba(120,220,90,.45) 45%,rgba(90,180,70,0) 72%);'
+              + 'animation:skGlowP .26s ease-in-out infinite alternate;';
+            const core = document.createElement('div');
+            core.textContent = '✦';
+            core.style.cssText = 'position:absolute;left:0;top:0;transform:'
+              + 'translate(-50%,-50%);font-size:17px;color:#eaffd0;'
+              + 'text-shadow:0 0 6px #a5f06a,0 0 16px #7fd14a,'
+              + '0 0 30px #55a82e;';
+            w.append(halo, core);
+            document.body.appendChild(w);
+            const rect = toEl.getBoundingClientRect();
+            requestAnimationFrame(() => {
+                w.style.left = (rect.left + rect.width / 2 + sx) + 'px';
+                w.style.top = (rect.top + rect.height / 2 + sy) + 'px';
+                w.style.opacity = '0.2';
+            });
+            setTimeout(() => { w.remove(); if (done) done(); }, 550);
+        },
+        /* 技能炮弹: 亡语同款 DOM 弹道(文档坐标, 520ms 贝塞尔),
+         * 落地立即回调 —— 爆炸/标记紧跟着出现, 不等核心动画的迟滞回调 */
+        'game._skillShell': function (fromEl, toEl, r, c, done) {
+            if (typeof document === 'undefined' || !toEl
+                || !toEl.getBoundingClientRect) {
+                if (done) done();
+                return;
+            }
+            const N = (typeof A_BOARD !== 'undefined' ? A_BOARD : 15);
+            const FLIGHT = 520;
+            const sx = (typeof window !== 'undefined'
+              ? window.scrollX : 0);
+            const sy = (typeof window !== 'undefined'
+              ? window.scrollY : 0);
+            const to = toEl.getBoundingClientRect();
+            const tx = to.left + (c + 0.5) * to.width / N + sx;
+            const ty = to.top + (r + 0.5) * to.height / N + sy;
+            let sx0 = tx, sy0 = ty - 120;
+            if (fromEl && fromEl.getBoundingClientRect) {
+                const f = fromEl.getBoundingClientRect();
+                sx0 = f.left + f.width / 2 + sx;
+                sy0 = f.top + f.height / 2 + sy;
+            }
+            const el = document.createElement('div');
+            el.textContent = '●';
+            el.style.cssText = 'position:absolute;left:0;top:0;z-index:430;'
+              + 'color:#2b3444;font-size:13px;line-height:1;'
+              + 'pointer-events:none;'
+              + 'filter:drop-shadow(0 0 4px rgba(0,0,0,.6));'
+              + 'transform:translate(' + (sx0 - 6) + 'px,'
+              + (sy0 - 6) + 'px);transition:transform ' + FLIGHT
+              + 'ms cubic-bezier(.35,.1,.55,.9);';
+            document.body.appendChild(el);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                el.style.transform = 'translate(' + (tx - 6) + 'px,'
+                  + (ty - 6) + 'px)';
+            }));
+            setTimeout(() => { el.remove(); if (done) done(); },
+              FLIGHT + 30);
+        },
+        /* 未中圈出现的同一帧: 冒发光粒子飞向该玩家能量条, 入条 +1 */
+        'game._flyMissParticle': function (cv, r, c, targetUid, done) {
+            const N = (typeof A_BOARD !== 'undefined' ? A_BOARD : 15);
+            let fx = 0, fy = 0;
+            if (cv && cv.getBoundingClientRect) {
+                const rc = cv.getBoundingClientRect();
+                const cell = rc.width / N;
+                fx = rc.left + (c + 0.5) * cell + window.scrollX;
+                fy = rc.top + (r + 0.5) * cell + window.scrollY;
+            }
+            /* 目标: 被打击者海图下的大能量条 */
+            let barEl = null;
+            if (this.mode === 'hs' && this.hs) {
+                const hb = this.hs.boards
+                  .find(q => q.P && q.P.uid === targetUid);
+                barEl = hb && hb.box
+                  && hb.box.querySelector('.skEnBar');
+            } else if (targetUid === 'ai') {
+                const ec = this._enemyCanvas && this._enemyCanvas('ai');
+                const eb2 = ec && ec.closest
+                  ? ec.closest('.boardbox') : null;
+                barEl = eb2 && eb2.querySelector('.skEnBar');
+            } else {
+                const box = this.mineC && this.mineC.closest
+                  ? this.mineC.closest('.boardbox') : null;
+                barEl = box && box.querySelector('.skEnBar');
+            }
+            this._energyParticle(fx, fy, barEl, () => {
+                this._addEnergy(targetUid, 1);   // 粒子入条 +1
+                this._syncSkillUI();             // 条缓变
+                if (done) done();
+            });
+        },
         'game.endTurnSkill': function () {
-            if (this.phase !== 'battle') return;
+            if (this.phase !== 'battle' || this._skillBusy) return;
             if (this.mode === 'hs') {
                 const me = this._hsCur();
                 if (!me) return;
@@ -317,7 +556,7 @@ g.ModEngine.registerMod('skill_mod', {
                       nxt = q; break; }
                 }
                 if (!nxt) return;
-                this._addEnergy(nxt.uid, 1);   // 每回合回复一点
+                this._addEnergy(nxt.uid, 3);   // 每回合回复三点
                 this._aim = null;
                 this._hsSyncTurnUI(); this._hsDrawAll();
                 this._syncSkillUI();
@@ -358,7 +597,6 @@ g.ModEngine.registerMod('skill_mod', {
                 [r, c] = alt;
             }
             this._aiEnergy -= SKILLS[sk].cost;
-            this._aiMiss = 0;
             const cells = SKILLS[sk].cells
               .map(([dr, dc]) => [r + dr, c + dc])
               .filter(([rr, cc]) => rr >= 0 && rr < 15 && cc >= 0
@@ -366,29 +604,46 @@ g.ModEngine.registerMod('skill_mod', {
             if (!cells.length) { this._aiSkillStep(); return; }
             this._aiLoop = true;
             this._skillFiring = false;
-            const fire = (i) => {
-                if (this.phase !== 'battle') { this._aiLoop = false;
-                  return; }
-                if (i >= cells.length) {
-                    this._addEnergy('me', this._aiMiss);   // 被打击者: 我
+            let landed = 0, flying = 0;
+            const done2 = () => {
+                if (landed >= cells.length && flying <= 0) {
                     this._aiLoop = false;
                     setTimeout(() => this._aiSkillStep(), 350);
-                    return;
                 }
-                const [rr, cc] = cells[i];
-                const before = this.myMoves[rr + ',' + cc];
-                this._aiResolve(rr, cc);
-                if (before === undefined
-                    && this.myMoves[rr + ',' + cc] === 'miss')
-                    this._aiMiss++;
-                setTimeout(() => fire(i + 1), 250);
             };
-            fire(0);
+            /* 亡语同款: 每隔 110ms 起飞一炮; 落地 = 结算->重绘(圈叉同帧)
+             * ->爆炸; 未中的圈同帧冒粒子飞我方能量条 */
+            cells.forEach((rc2, i2) => {
+                setTimeout(() => {
+                    if (this.phase !== 'battle' || !this._aiLoop)
+                        return;
+                    const [rr, cc] = rc2;
+                    const land = () => {
+                        const before = this.myMoves[rr + ',' + cc];
+                        this._aiResolve(rr, cc);
+                        this.drawAll();
+                        this._boomFx(this.mineC, rr, cc);
+                        if (before === undefined
+                            && this.myMoves[rr + ',' + cc] === 'miss') {
+                            flying++;
+                            this._flyMissParticle(this.mineC, rr, cc,
+                              'me', () => { flying--; done2(); });
+                        }
+                        landed++; done2();
+                    };
+                    if (this._shellAnim)
+                        this._shellAnim(this.mineC, rr, cc, 'attack',
+                          () => {});
+                    /* 炮弹从 AI 海图中心起飞(自绘弹道, 落地即结算) */
+                    this._skillShell(this._enemyCanvas('ai'), this.mineC,
+                      rr, cc, land);
+                }, i2 * 110);
+            });
         },
         'game._endAITurn': function () {
             this._aiLoop = false;
             this.myTurn = true;
-            this._addEnergy('me', 1);   // 每回合回复一点
+            this._addEnergy('me', 3);   // 每回合回复三点
             if (this._aiPrecompute) this._aiPrecompute();
             this.setStatus('轮到你');
             this.drawAll(); this._syncSkillUI();
@@ -405,7 +660,8 @@ g.ModEngine.registerMod('skill_mod', {
                   + 'border:1px solid #3a4a5e;border-radius:8px;'
                   + 'overflow:hidden;';
                 bar.innerHTML = '<div class="skEnFill" style="height:100%;'
-                  + 'width:33%;background:linear-gradient(90deg,#5f9e46,'
+                  + 'width:33%;transition:width .6s ease;'
+                  + 'background:linear-gradient(90deg,#5f9e46,'
                   + '#8fd06a);"></div><div class="skEnTxt" style="position:'
                   + 'absolute;inset:0;text-align:center;font-size:11px;'
                   + 'line-height:16px;color:#eef;">10/30</div>';
@@ -422,100 +678,88 @@ g.ModEngine.registerMod('skill_mod', {
         },
         'game._syncSkillUI': function () {
             if (typeof document === 'undefined') return;
-            let bar = document.getElementById('skillBar');
-            if (!bar) {
-                bar = document.createElement('div');
-                bar.id = 'skillBar';
-                bar.style.cssText = 'position:fixed;left:50%;bottom:10px;'
-                  + 'transform:translateX(-50%);z-index:210;display:none;'
-                  + 'gap:10px;align-items:center;background:rgba(20,26,36,'
-                  + '.92);padding:8px 14px;border-radius:10px;';
-                const eb = document.createElement('div');
-                eb.id = 'skEnergy';
-                eb.style.cssText = 'width:90px;';
-                eb.innerHTML = '<div id="skEnergyTxt" style="font-size:11px;'
-                  + 'color:#cfd;">10/30</div><div style="height:8px;'
-                  + 'background:#333;border-radius:4px;overflow:hidden;">'
-                  + '<div id="skEnergyFill" style="height:100%;width:33%;'
-                  + 'background:#7fc35f;"></div></div>';
-                bar.appendChild(eb);
-                for (const name of Object.keys(SKILLS)) {
-                    const b = document.createElement('button');
-                    b.dataset.sk = name;
-                    b.style.cssText = 'display:flex;flex-direction:column;'
-                      + 'align-items:center;gap:2px;background:#1d2530;'
-                      + 'color:#dfe;border:1px solid #3a4a5e;'
-                      + 'border-radius:6px;padding:4px 8px;cursor:pointer;';
-                    const im = document.createElement('img');
-                    im.src = g.ModEngine.modBase
-                      ? g.ModEngine.modBase('skill_mod')
-                        + 'skill_mod/img/' + encodeURIComponent(name)
-                        + '.png'
-                      : 'mods/skill_mod/img/' + encodeURIComponent(name)
-                        + '.png';
-                    im.style.cssText = 'width:44px;height:30px;'
-                      + 'object-fit:contain;';
-                    const t = document.createElement('span');
-                    t.textContent = name + ' ' + SKILLS[name].cost;
-                    t.style.cssText = 'font-size:11px;';
-                    b.append(im, t);
-                    b.onclick = () => this.fireSkill(name);
-                    bar.appendChild(b);
+            /* 仅技能模组生效期间隐藏左上角文字提示 */
+            try {
+                if (document.body) document.body.classList.toggle('skOn',
+                  !!(this._skillOn && this._skillOn()));
+            } catch (e) {}
+            if (this.phase !== 'battle') return;
+            /* 每板: 大能量条 + 能量条下面的技能按钮行(共用逻辑) */
+            const mkBtns = (box, uid) => {
+                if (!box || !box.querySelector) return;
+                let row = box.querySelector('.skBtnRow');
+                if (!row) {
+                    row = document.createElement('div');
+                    row.className = 'skBtnRow';
+                    row.setAttribute('data-mod-ui', 'skill_mod');
+                    row.style.cssText = 'display:flex;gap:6px;'
+                      + 'flex-wrap:wrap;justify-content:center;'
+                      + 'margin-top:6px;';
+                    const base = g.ModEngine.modBase
+                      ? g.ModEngine.modBase('skill_mod') : 'mods/';
+                    let ki = 0;
+                    for (const name of Object.keys(SKILLS)) {
+                        ki++;
+                        const b = document.createElement('button');
+                        b.dataset.sk = name;
+                        b.style.cssText = 'display:flex;flex-direction:'
+                          + 'column;align-items:center;gap:2px;'
+                          + 'background:#1d2530;color:#dfe;border:1px '
+                          + 'solid #3a4a5e;border-radius:6px;padding:4px '
+                          + '8px;cursor:pointer;';
+                        const im = document.createElement('img');
+                        im.src = base + 'skill_mod/img/'
+                          + encodeURIComponent(name) + '.png';
+                        im.style.cssText = 'width:44px;height:30px;'
+                          + 'object-fit:contain;';
+                        const t = document.createElement('span');
+                        t.textContent = ki + '.' + name + ' '
+                          + SKILLS[name].cost;
+                        t.style.cssText = 'font-size:11px;';
+                        b.append(im, t);
+                        b.onclick = () => this.fireSkill(name);
+                        row.appendChild(b);
+                    }
+                    const end = document.createElement('button');
+                    end.dataset.sk = '__end';
+                    end.textContent = '6.结束回合';
+                    end.style.cssText = 'background:#3a2a1d;color:#ffd;'
+                      + 'border:1px solid #6a5a3e;border-radius:6px;'
+                      + 'padding:8px 12px;cursor:pointer;font-size:13px;';
+                    end.onclick = () => this.endTurnSkill();
+                    row.appendChild(end);
+                    box.appendChild(row);
                 }
-                const end = document.createElement('button');
-                end.id = 'skEnd';
-                end.textContent = '结束回合';
-                end.style.cssText = 'background:#3a2a1d;color:#ffd;'
-                  + 'border:1px solid #6a5a3e;border-radius:6px;'
-                  + 'padding:8px 12px;cursor:pointer;font-size:13px;';
-                end.onclick = () => this.endTurnSkill();
-                bar.appendChild(end);
-                document.body.appendChild(bar);
-            }
-            const on = this.phase === 'battle'
-              && ((this.mode === 'hs' && this.hs)
-                || (this.mode === 'ai' && this.myTurn));
-            bar.style.display = on ? 'flex' : 'none';
-            /* 每板大能量条: 战斗期常显(所有玩家) */
-            if (this.phase === 'battle') {
-                if (this.mode === 'hs' && this.hs)
-                    for (const b of this.hs.boards)
-                        this._skBoardBar(b.box, b.P.uid);
-                else if (this.mode === 'ai') {
-                    const mc = this.mineC && this.mineC.closest
-                      ? this.mineC.closest('.boardbox') : null;
-                    if (mc) this._skBoardBar(mc, 'me');
-                    const ec = this._enemyCanvas && this._enemyCanvas('ai');
-                    const eb2 = ec && ec.closest
-                      ? ec.closest('.boardbox') : null;
-                    if (eb2) this._skBoardBar(eb2, 'ai');
+                /* 共用按钮行: 仅当前行动方的板可点 */
+                const e = this._energyOf(uid);
+                const active = this._isActor(uid);
+                for (const b of row.querySelectorAll('button[data-sk]')) {
+                    const sk = SKILLS[b.dataset.sk];
+                    const usable = active && (!sk || e >= sk.cost);
+                    b.disabled = !usable;
+                    b.style.opacity = usable ? '1' : '.45';
                 }
-            }
-            if (!on) return;
-            const uid = this._curUid();
-            const e = this._energyOf(uid);
-            const fill = document.getElementById('skEnergyFill');
-            const txt = document.getElementById('skEnergyTxt');
-            if (fill) fill.style.width = Math.min(100, e / 30 * 100) + '%';
-            if (txt) txt.textContent = '能量 ' + e + '/30';
-            for (const b of bar.querySelectorAll('button[data-sk]')) {
-                const sk = SKILLS[b.dataset.sk];
-                if (!sk) continue;
-                b.disabled = e < sk.cost;
-                b.style.opacity = e < sk.cost ? '.45' : '1';
-            }
+            };
             if (this.mode === 'hs' && this.hs)
-                for (const b of this.hs.boards)
+                for (const b of this.hs.boards) {
                     this._skBoardBar(b.box, b.P.uid);
+                    mkBtns(b.box, b.P.uid);
+                }
             else if (this.mode === 'ai') {
                 const mc = this.mineC && this.mineC.closest
                   ? this.mineC.closest('.boardbox') : null;
-                if (mc) this._skBoardBar(mc, 'me');
+                if (mc) { this._skBoardBar(mc, 'me'); mkBtns(mc, 'me'); }
                 const ec = this._enemyCanvas && this._enemyCanvas('ai');
                 const eb2 = ec && ec.closest
                   ? ec.closest('.boardbox') : null;
-                if (eb2) this._skBoardBar(eb2, 'ai');
+                if (eb2) { this._skBoardBar(eb2, 'ai'); mkBtns(eb2, 'ai'); }
             }
+        },
+        'game._isActor': function (uid) {
+            if (this.mode === 'ai')
+                return uid === 'me' && !!this.myTurn;
+            const cur = this._hsCur();
+            return !!cur && cur.uid === uid;
         },
     },
 });
