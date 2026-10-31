@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.31-10c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.31-11c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -128,6 +128,16 @@ async function _modsDiscover() {
   console.log('[mods] 自动发现: ' + okN + '/' + dirs.length
     + ' 个模组脚本已装载' + (okN < dirs.length
       ? ' (失败: ' + loaded.filter(x => !x).join(',') + ')' : ''));
+  /* 自愈: 按实际注册结果回写记忆清单 —— 删除/改名模组留下的失效
+   * 条目自动剔除, 不报错、不堆积 */
+  try {
+    const reg2 = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
+    const alive = dirs.filter(d => reg2[d]);
+    if (alive.length !== dirs.length) {
+      try { localStorage.setItem('seawarModsSeen', JSON.stringify(alive)); }
+      catch (e) {}
+    }
+  } catch (e) {}
 }
 
 function _modsBoot(forcedDirs) {
@@ -161,6 +171,20 @@ function _modsBoot(forcedDirs) {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('seawarMods2') || 'null'); }
   catch (e) {}
+  if (Array.isArray(saved)) {
+    /* 自愈: 剔除已删除/改名的模组 id(注册表中不存在)并去重;
+     * 有变化回写 —— 不报错、不堆积 */
+    const fixed = [];
+    for (const id of saved)
+      if (typeof id === 'string' && reg[id] && !fixed.includes(id))
+        fixed.push(id);
+    if (fixed.length !== saved.length
+        || fixed.some((v, i) => v !== saved[i])) {
+      saved = fixed;
+      try { localStorage.setItem('seawarMods2', JSON.stringify(saved)); }
+      catch (e) {}
+    }
+  }
   if (!Array.isArray(saved))
     saved = Object.keys(reg)
       .filter(id => reg[id].meta && reg[id].meta.defaultOn);
