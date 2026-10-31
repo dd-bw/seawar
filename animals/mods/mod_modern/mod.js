@@ -1,4 +1,4 @@
-/* ===== 现代战争模组 · 蓝色大肥鱼名誉保卫战版 ===== */
+/* ===== 现代战争模组 · 不死金身版 ===== */
 (function (g) {
 'use strict';
 
@@ -6,7 +6,17 @@ g.ModEngine.registerMod('mod_modern', {
     meta: { name: '现代战争', apiVersion: 2, defaultOn: false },
     requires: ['mode_default'],
     config: { boardSize: 20, cell: 22 },
-    objects: [],
+    
+    // 🚨 核心修复 1：直接把我们的装备写死在注册表里，让原版在启动时就替换掉动物！
+    objects: [
+        { name: 'A_m1', label: 'M1艾布拉姆斯', img: 'img/black.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
+        { name: 'A_f35', label: 'F35闪电II', img: 'img/black.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] },
+        { name: 'A_ford', label: '福特级航母', img: 'img/black.png', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]], adj: [0,0] },
+        { name: 'A_bradley', label: '布雷德利战车', img: 'img/black.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
+        { name: 'A_m109', label: 'M109帕拉丁', img: 'img/black.png', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]], adj: [0,0] },
+        { name: 'A_a10', label: 'A10疣猪', img: 'img/black.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] }
+    ],
+
     patches: {
         // 1. 始终压制原版大厅
         'game._bindUI': { wrap: prev => function () {
@@ -19,14 +29,12 @@ g.ModEngine.registerMod('mod_modern', {
             const r = prev.apply(this, arguments);
             try { 
                 document.getElementById('attack-dock')?.remove();
-                createModernLobby(); // 里面包含了强杀原版大厅的逻辑
+                createModernLobby(); 
             } catch (e) {}
             return r;
         } },
-        // 3. 开局骗过地形生成
+        // 3. 开局刷地形
         'game.startHotseat': { wrap: prev => function(n) {
-            g.OBJECTS.length = 0; // 清空动物
-            for(let i=0; i<6; i++) g.OBJECTS.push({ key: 'dummy'+i, name: '空', cells: [[0,0]], _adj: [0,0] }); // 填假方块防死循环
             const r = prev.apply(this, arguments);
             try {
                 if (this.mode === 'hs' && this.hs && this.hs.order) {
@@ -100,14 +108,6 @@ g.ModEngine.registerMod('mod_modern', {
 
 /* ================= 拖拽攻击逻辑 ================= */
 let dragState = null;
-function getUnitData(key) {
-    for(let f in ARMORY_DATA) {
-        let u = ARMORY_DATA[f].find(x => x.id === key);
-        if (u) return u;
-    }
-    return null;
-}
-
 function updateAttackDock(gameInstance) {
     let dock = document.getElementById('attack-dock');
     if (gameInstance.phase !== 'battle') { if (dock) dock.remove(); return; }
@@ -122,7 +122,6 @@ function updateAttackDock(gameInstance) {
 
     me.objs.forEach(obj => {
         if (!obj.placed || obj.sunk()) return;
-        // 🚨 核心修复：直接从 obj 实例上取我们硬挂上去的 patterns
         if (!obj.patterns) return;
 
         const unitCol = document.createElement('div');
@@ -265,11 +264,11 @@ const ARMORY_DATA = {
 };
 
 function createModernLobby() {
-    const oldLobby = document.getElementById('lobby'); if (oldLobby) oldLobby.style.display = 'none'; // 绝对压制
+    const oldLobby = document.getElementById('lobby'); if (oldLobby) oldLobby.style.display = 'none'; 
     const oldPanel = document.getElementById('hsPanel'); if (oldPanel) oldPanel.style.display = 'none';
     
     let lobby = document.getElementById('modern-lobby');
-    if (lobby) { lobby.style.display = 'flex'; return; } // 已存在则唤醒
+    if (lobby) { lobby.style.display = 'flex'; return; }
 
     lobby = document.createElement('div');
     lobby.id = 'modern-lobby';
@@ -282,7 +281,10 @@ function createModernLobby() {
             <span id="mw-count" style="width:80px;text-align:center;font-size:32px;color:#fff;">2</span>
             <button id="mwInc" style="width:50px;height:50px;font-size:28px;background:transparent;color:#4CAF50;border:2px solid #4CAF50;border-radius:6px;cursor:pointer;">+</button>
         </div>
-        <button id="mwStart" style="padding:20px 80px;font-size:28px;background:#4CAF50;color:#1a1e1a;border:none;border-radius:12px;cursor:pointer;">开始轮战</button>
+        <button id="mwStart" style="padding:20px 80px;font-size:28px;background:#4CAF50;color:#1a1e1a;border:none;border-radius:12px;cursor:pointer;margin-bottom:20px;">开始轮战</button>
+        
+        <!-- 🚨 核心修复 2：把模组管理器请回来 -->
+        <button onclick="if(window.game) window.game._openMods()" style="padding:10px 30px;font-size:16px;background:#26303e;color:#9ab;border:1px solid #456;border-radius:6px;cursor:pointer;">模组管理器</button>
     `;
     document.body.appendChild(lobby);
     let playerCount = 2;
@@ -371,27 +373,27 @@ function showArmory(ov, faction, gameInstance, onComplete) {
     confirmBtn.onclick = () => {
         if (selectedIds.length !== 6) return;
         try {
-            // 🚨【超级硬核手术：强行挂载属性与替换】🚨
-            const selectedDefs = selectedIds.map(id => {
-                const data = units.find(x => x.id === id);
-                return { key: id, name: data.name, cells: data.shape, _adj: [0,0], img: 'img/black.png' };
-            });
-            
-            g.OBJECTS.length = 0;
-            selectedDefs.forEach(d => g.OBJECTS.push(d));
-
+            // 🚨 核心修复 3：放弃操作全局 OBJECTS，只改玩家的 myObjs
             const P = gameInstance.hs.order[gameInstance.hs.idx]; 
-            P.objs = selectedDefs.map(def => {
-                const obj = new g.AObject(def);
-                const data = units.find(u => u.id === obj.key);
-                // 纯手工焊接：把原版不认识的数据强行插入实例！
+            P.objs = [];
+            for (const id of selectedIds) {
+                const data = units.find(x => x.id === id);
+                // 手动构造原版实例
+                const obj = new g.AObject({
+                    key: id,
+                    name: data.name,
+                    cells: data.shape,
+                    _adj: [0,0],
+                    img: 'img/black.png'
+                });
+                // 强行注入词条和攻击方式
                 obj.traitsStr = data.traits;
-                obj.patterns = data.patterns; 
-                return obj;
-            });
+                obj.patterns = data.patterns;
+                P.objs.push(obj);
+            }
             gameInstance.myObjs = P.objs;
 
-            // 逼原版底层重画 DOM 船坞
+            // 原版船坞已经根据 objects 生成了 6 个图标，这里简单粗暴重绘即可
             gameInstance._buildDock(); 
             gameInstance.drawAll();
         } catch (e) { console.error(e); }
