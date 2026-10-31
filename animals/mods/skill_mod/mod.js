@@ -103,6 +103,9 @@ g.ModEngine.registerMod('skill_mod', {
         /* ---- 点击 = 放瞄准十字(不直接开火) ---- */
         'game._hsClick': { wrap: prev => function (P, r, c) {
             try {
+                /* 亡语回合中: 点击是亡语炮, 交给苍蝇亡语模组 */
+                if (this._ds && this._ds.cur)
+                    return prev.apply(this, arguments);
                 if (this._skillOn && this._skillOn()
                     && this.phase === 'battle' && !this.busy
                     && P && P.alive && P !== this._hsCur()
@@ -304,6 +307,7 @@ g.ModEngine.registerMod('skill_mod', {
         'game.fireSkill': function (name) {
             const SK = SKILLS[name];
             if (!SK || this.phase !== 'battle' || this._skillBusy) return;
+            if (this._ds && this._ds.cur) return;   // 亡语回合: 只用亡语炮
             const me = this._curUid();
             if (!me || this._energyOf(me) < SK.cost) return;
             const aim = this._aim;
@@ -342,12 +346,23 @@ g.ModEngine.registerMod('skill_mod', {
                     setTimeout(() => {
                         if (this.phase !== 'battle'
                             || !this._skillBusy) return;
+                        if (this._ds && this._ds.cur) {   // 亡语回合接管
+                            landed++; done();
+                            return;
+                        }
                         const [r, c] = rc2;
                         const cv = hb.cv;
                         const land = () => {
                             this._hsResolve(P, r, c, this._hsCur());
                             this._redrawBoard(cv);
-                            this._boomFx(cv, r, c);
+                            this._skillBoom(cv, r, c);
+                            if (this._ds && this._ds.cur) {
+                                /* 打中苍蝇: 亡语回合触发 —— 剩余格中止,
+                                 * 链毕由 _hsAfterShot 保持自己回合 */
+                                this._aim = null;
+                                landed++; done();
+                                return;
+                            }
                             if (P.moves[r + ',' + c] === 'miss') {
                                 flying++;
                                 this._flyMissParticle(cv, r, c, P.uid,
@@ -399,7 +414,7 @@ g.ModEngine.registerMod('skill_mod', {
                         const land = () => {
                             const res = this._resolveAICell(r, c);
                             this.drawAll();
-                            this._boomFx(cv, r, c);
+                            this._skillBoom(cv, r, c);
                             if (res === 'fly') {   // 打中苍蝇: 终局
                                 this._skillBusy = false;
                                 return;
@@ -506,6 +521,34 @@ g.ModEngine.registerMod('skill_mod', {
             setTimeout(() => { el.remove(); if (done) done(); },
               FLIGHT + 30);
         },
+        /* 技能爆炸: 文档坐标 DOM 圆环(随滚动而动, ~460ms 自行消散) */
+        'game._skillBoom': function (cv, r, c) {
+            if (typeof document === 'undefined' || !cv
+                || !cv.getBoundingClientRect) return;
+            const N = (typeof A_BOARD !== 'undefined' ? A_BOARD : 15);
+            const rc = cv.getBoundingClientRect();
+            const sx = (typeof window !== 'undefined'
+              ? window.scrollX : 0);
+            const sy = (typeof window !== 'undefined'
+              ? window.scrollY : 0);
+            const cell = rc.width / N;
+            const x = rc.left + (c + 0.5) * cell + sx;
+            const y = rc.top + (r + 0.5) * cell + sy;
+            const d = document.createElement('div');
+            d.style.cssText = 'position:absolute;left:' + x + 'px;top:'
+              + y + 'px;width:' + (cell * 1.6) + 'px;height:'
+              + (cell * 1.6) + 'px;margin:' + (-cell * 0.8) + 'px 0 0 '
+              + (-cell * 0.8) + 'px;border-radius:50%;pointer-events:'
+              + 'none;z-index:420;border:3px solid #ff8a3d;'
+              + 'box-shadow:0 0 18px #ffb14d inset,0 0 14px #ff8a3d;'
+              + 'transition:transform .42s ease-out,opacity .42s ease-out;';
+            document.body.appendChild(d);
+            requestAnimationFrame(() => {
+                d.style.transform = 'scale(1.55)';
+                d.style.opacity = '0';
+            });
+            setTimeout(() => d.remove(), 460);
+        },
         /* 未中圈出现的同一帧: 冒发光粒子飞向该玩家能量条, 入条 +1 */
         'game._flyMissParticle': function (cv, r, c, targetUid, done) {
             const N = (typeof A_BOARD !== 'undefined' ? A_BOARD : 15);
@@ -541,6 +584,7 @@ g.ModEngine.registerMod('skill_mod', {
         },
         'game.endTurnSkill': function () {
             if (this.phase !== 'battle' || this._skillBusy) return;
+            if (this._ds && this._ds.cur) return;   // 亡语回合: 不可结束
             if (this.mode === 'hs') {
                 const me = this._hsCur();
                 if (!me) return;
@@ -615,10 +659,21 @@ g.ModEngine.registerMod('skill_mod', {
                         return;
                     const [rr, cc] = rc2;
                     const land = () => {
+                        /* 苍蝇机制: AI 打中我方苍蝇 -> 我立即被击杀 */
+                        if (this.flyOn && this.myFly
+                            && rr === this.myFly.r
+                            && cc === this.myFly.c) {
+                            this.myMoves[rr + ',' + cc] = 'hit';
+                            this.setStatus('你的苍蝇被打中！');
+                            this._aiLoop = false;
+                            this._endGame('你的苍蝇被打中，你被 AI 击杀…',
+                              'ai');
+                            return;
+                        }
                         const before = this.myMoves[rr + ',' + cc];
                         this._aiResolve(rr, cc);
                         this.drawAll();
-                        this._boomFx(this.mineC, rr, cc);
+                        this._skillBoom(this.mineC, rr, cc);
                         if (before === undefined
                             && this.myMoves[rr + ',' + cc] === 'miss') {
                             flying++;
