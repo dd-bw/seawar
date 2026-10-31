@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.31-7';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.31-8';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -170,6 +170,11 @@ function _modsBoot(forcedDirs) {
   if (res.errors.length) {
     MODS.err = '模组解析失败: ' + res.errors.join('; ');
   } else {
+    /* 快照原始物体表: 第三方模组可能原地清空重塞占位符,
+     * 卸载/复位时还原(_resetUIForMods 9c) */
+    if (typeof OBJECTS !== 'undefined' && !window._OBJECTS_BASE)
+      window._OBJECTS_BASE = OBJECTS.map(o =>
+        JSON.parse(JSON.stringify(o)));
     const r2 = ModEngine.applyMods(res.order, reg, C, window.Game);
     MODS.errors = MODS.errors.concat(r2.errors);
     if (r2.errors.length) MODS.err = r2.errors.join('; ');
@@ -271,6 +276,21 @@ function _resetUIForMods(C) {
     el.textContent = el.dataset.origLabel;
   for (const el of document.querySelectorAll('[data-orig-placeholder]'))
     el.placeholder = el.dataset.origPlaceholder;
+  /* 9b. 第三方模组无标记注入物: 已知全屏大厅类覆盖层直接移除;
+   * 被其隐藏的核心面板恢复显示(display 交还给 CSS/hidden 类) */
+  for (const id of ['modern-lobby', 'attack-dock']) {
+    const el = document.getElementById(id);
+    if (el) el.remove();
+  }
+  for (const id of ['lobby', 'hsPanel']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = '';
+  }
+  /* 9c. 全局物体表还原(第三方模组可能原地清空重塞占位符) */
+  if (typeof OBJECTS !== 'undefined' && window._OBJECTS_BASE) {
+    OBJECTS.length = 0;
+    for (const o of window._OBJECTS_BASE) OBJECTS.push(o);
+  }
   if (document.body && document.body.dataset.origTitle)
     document.title = document.body.dataset.origTitle;
 }
