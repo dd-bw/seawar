@@ -1,4 +1,4 @@
-/* ===== 现代战争模组 · 蓝鱼保命终极版 ===== */
+/* ===== 现代战争模组 · 蓝鱼终极复仇版 ===== */
 (function (g) {
 'use strict';
 
@@ -6,16 +6,15 @@ g.ModEngine.registerMod('mod_modern', {
     meta: { name: '现代战争', apiVersion: 2, defaultOn: false },
     requires: ['mode_default'],
     config: { boardSize: 20, cell: 22 },
-    objects: [], // 保持为空，防止底层加载报错
+    objects: [], 
 
     patches: {
-        // 1. 接管大厅
+        // 1. 大厅注入（z-index 设为 850，低于原版管理器 900）
         'game._bindUI': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
             try { createModernLobby(); } catch (e) {}
             return r;
         } },
-        // 2. 拦截返回大厅
         'game._backToMenu': { wrap: prev => function(reason) {
             const r = prev.apply(this, arguments);
             try { 
@@ -24,30 +23,27 @@ g.ModEngine.registerMod('mod_modern', {
             } catch (e) {}
             return r;
         } },
-        // 3. 欺骗地形生成（用假方块防止白屏死循环）
+        
+        // 2. 绝杀开局：彻底清空动物，塞入占位符
         'game.startHotseat': { wrap: prev => function(n) {
-            // 🚨 核心修复：不用 g.OBJECTS，直接用原版全局变量 OBJECTS
-            const origObjs = [...OBJECTS];
+            // 🚨 直接清空原版全局动物
             OBJECTS.length = 0;
-            for(let i=0; i<6; i++) OBJECTS.push({ key: 'dummy'+i, name: '假', cells: [[0,0]], _adj: [0,0] });
+            for(let i=0; i<6; i++) OBJECTS.push({ key: 'dummy'+i, name: '空', cells: [[0,0]], _adj: [0,0] });
             
+            const r = prev.apply(this, arguments);
             try {
-                const r = prev.apply(this, arguments);
                 if (this.mode === 'hs' && this.hs && this.hs.order) {
                     for (let i = 0; i < this.hs.order.length; i++) {
-                        this.hs.order[i].terrain = genTerrain(); // 原版全局函数
+                        this.hs.order[i].terrain = genTerrain(); 
                         this.hs.order[i]._armorHits = new Set();
                         this.hs.order[i]._usedPatterns = new Set();
                     }
                 }
-                return r;
-            } finally {
-                // 恢复全局数据
-                OBJECTS.length = 0;
-                origObjs.forEach(o => OBJECTS.push(o));
-            }
+            } catch (e) {}
+            return r;
         } },
-        // 4. 拦截交接
+
+        // 3. 交接界面拦截
         'game._hsHandoff': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             try {
@@ -65,7 +61,8 @@ g.ModEngine.registerMod('mod_modern', {
             } catch (e) {}
             return r;
         } },
-        // 5. 战斗刷新攻击栏
+
+        // 4. 战斗刷新：强行渲染攻击槽
         'game._hsBattle': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             updateAttackDock(this);
@@ -76,7 +73,8 @@ g.ModEngine.registerMod('mod_modern', {
             updateAttackDock(this); 
             return r;
         } },
-        // 6. 放大圈叉等标记
+
+        // 5. 放大圈叉
         'game._drawMarks': { wrap: prev => function(ctx, moves, skip) {
             for (const [key, res] of Object.entries(moves)) {
                 if (skip && skip.has(key)) continue;
@@ -101,7 +99,6 @@ g.ModEngine.registerMod('mod_modern', {
                 ctx.restore();
             }
         } },
-        // 7. 禁用原版点击
         'game._hsClick': { wrap: prev => function() { return; } }
     }
 });
@@ -109,10 +106,13 @@ g.ModEngine.registerMod('mod_modern', {
 /* ================= 拖拽攻击逻辑 ================= */
 let dragState = null;
 
+// 🚨 核心修复：直接从实例取，如果空了就用全局数据兜底
 function updateAttackDock(gameInstance) {
     let dock = document.getElementById('attack-dock');
     if (gameInstance.phase !== 'battle') { if (dock) dock.remove(); return; }
     const me = gameInstance._hsCur(); if (!me) return;
+
+    if (!me._usedPatterns) me._usedPatterns = new Set();
 
     if (!dock) {
         dock = document.createElement('div'); dock.id = 'attack-dock';
@@ -123,13 +123,20 @@ function updateAttackDock(gameInstance) {
 
     me.objs.forEach(obj => {
         if (!obj.placed || obj.sunk()) return;
-        if (!obj.patterns) return;
+        
+        // 如果实例上没存 patterns，就去全局数据表找
+        let pats = obj.patterns;
+        if (!pats) {
+            const data = ARMORY_DATA.A.find(u => u.id === obj.key);
+            if (data) pats = data.patterns;
+        }
+        if (!pats || pats.length === 0) return;
 
         const unitCol = document.createElement('div');
         unitCol.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:8px;';
         unitCol.innerHTML = `<div style="color:#fff;font-size:14px;font-weight:bold;">${obj.name}</div>`;
 
-        obj.patterns.forEach((pat, idx) => {
+        pats.forEach((pat, idx) => {
             const btn = document.createElement('div');
             const isUsed = me._usedPatterns.has(obj.key + '_' + idx);
             btn.style.cssText = `padding:8px 12px;border-radius:6px;font-size:14px;cursor:${isUsed ? 'not-allowed' : 'pointer'};border:2px solid; width:100px; text-align:center; font-weight:bold;`;
@@ -273,7 +280,8 @@ function createModernLobby() {
 
     lobby = document.createElement('div');
     lobby.id = 'modern-lobby';
-    lobby.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#1a1e1a;color:#d4d4d4;display:flex;flex-direction:column;align-items:center;justify-content:center;user-select:none;'; 
+    // 设为 850：既能盖住原版动物界面，又不会挡住原版模组管理器(900)
+    lobby.style.cssText = 'position:fixed;inset:0;z-index:850;background:#1a1e1a;color:#d4d4d4;display:flex;flex-direction:column;align-items:center;justify-content:center;user-select:none;'; 
     lobby.innerHTML = `
         <div style="text-align:center;margin-bottom:50px;"><h1 style="color:#4CAF50;letter-spacing:4px;font-size:48px;margin:0;">现代战争</h1></div>
         <div style="display:flex;align-items:center;background:#2a2e2a;padding:20px 40px;border-radius:12px;border:2px solid #4CAF50;margin-bottom:40px;">
@@ -295,7 +303,7 @@ function createModernLobby() {
 }
 
 function injectFactionUI(ov, gameInstance, onComplete) {
-    ov.innerHTML = ''; ov.style.display = 'flex'; ov.style.zIndex = '9000';
+    ov.innerHTML = ''; ov.style.display = 'flex'; ov.style.zIndex = '850'; // 军火库设为 850，让出 900 给管理器
     const facDiv = document.createElement('div'); facDiv.style.cssText = 'display:flex;flex-direction:column;align-items:center;';
     facDiv.innerHTML = `<h2 style="color:#3498db;font-size:32px;margin-bottom:30px;">请选择阵营</h2>
         <div style="display:flex;gap:30px;">
@@ -373,9 +381,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
     confirmBtn.onclick = () => {
         if (selectedIds.length !== 6) return;
         try {
-            const P = gameInstance.hs.order[gameInstance.hs.idx]; 
-            P.objs = [];
-            // 🚨 核心修复 4：用原版全局变量 OBJECTS，配合强行挂载 patterns
+            // 🚨 终极操作：彻底重写全局 OBJECTS！
             const newObjs = selectedIds.map(id => {
                 const data = units.find(x => x.id === id);
                 return { key: id, name: data.name, cells: data.shape, _adj: [0,0], img: 'img/black.png' };
@@ -384,6 +390,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
             OBJECTS.length = 0;
             newObjs.forEach(d => OBJECTS.push(d));
 
+            const P = gameInstance.hs.order[gameInstance.hs.idx]; 
             P.objs = newObjs.map(def => {
                 const obj = new g.AObject(def);
                 const data = units.find(u => u.id === obj.key);
@@ -393,6 +400,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
             });
             gameInstance.myObjs = P.objs;
 
+            // 底部船坞强制重绘
             gameInstance._buildDock(); 
             gameInstance.drawAll();
         } catch (e) { console.error(e); }
