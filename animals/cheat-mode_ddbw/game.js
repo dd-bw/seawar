@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.31-11c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.31-12c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -3961,7 +3961,25 @@ if (typeof window !== 'undefined') {
   window.addEventListener('DOMContentLoaded', async () => {
     document.title += ' ' + GAME_VER;   // 标签页常显版本, 部署核对用
     await _modsDiscover();   // 自动发现并装载 mods/ 下全部模组
-    _modsBoot();   // 模组装配(Core 补丁管线)
+    /* 安全参数: ?modreset -> 0 模组启动(模组出错卡死时的逃生口);
+     * ?modsonly=a,b -> 只装指定模组(排查是哪个模组的问题)。
+     * 均只影响本次装配, 不改动已保存的启用清单 */
+    let forced = null;
+    try {
+      const q = new URLSearchParams(location.search);
+      if (q.has('modreset')) {
+        forced = [];   // 任意值均视为重置: 0 模组启动
+      } else if (q.has('modsonly')) {
+        /* 只保留合法目录名; 参数不合法(空/全非法字符)也按 0 模组启动 */
+        forced = (q.get('modsonly') || '').split(',')
+          .map(s => s.trim()).filter(s => /^[\w-]+$/.test(s));
+      }
+    } catch (e) {
+      forced = [];   // URL 解析异常: 也按 0 模组启动
+    }
+    if (forced) console.log('[mods] 安全参数生效: 本次仅装载 '
+      + forced.length + ' 个模组');
+    _modsBoot(forced);   // 模组装配(Core 补丁管线)
     loadImgs(() => {
       window.game = new Game();
       // 名称/房间号齐全 -> 直接进经典模式(同源局域网服务器优先)
