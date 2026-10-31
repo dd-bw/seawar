@@ -1,4 +1,4 @@
-/* ===== 现代战争模组 · 修BUG版（大厅+偷梁换柱+拖拽判定） ===== */
+/* ===== 现代战争模组 · 终极除铬版 ===== */
 (function (g) {
 'use strict';
 
@@ -8,32 +8,38 @@ g.ModEngine.registerMod('mod_modern', {
     config: { boardSize: 20, cell: 22 },
     objects: [],
     patches: {
+        // 1. 拦截初始化，强行弹出大厅
         'game._bindUI': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
-            setTimeout(() => { try { createModernLobby(); } catch (e) {} }, 100); // 延迟注入防覆盖
+            setTimeout(() => { try { createModernLobby(); } catch (e) {} }, 100);
             return r;
         } },
+        // 2. 拦截退出，强行重新挂载大厅（解决白屏）
         'game._backToMenu': { wrap: prev => function(reason) {
             const r = prev.apply(this, arguments);
             try { 
-                document.getElementById('lobby')?.classList.add('hidden');
                 document.getElementById('attack-dock')?.remove();
-                createModernLobby(); 
+                document.getElementById('modern-lobby')?.remove(); // 删掉旧的
+                setTimeout(createModernLobby, 50); // 重新建一个
             } catch (e) {}
             return r;
         } },
+        // 3. 拦截开始游戏，从源头干掉动物数据
         'game.startHotseat': { wrap: prev => function(n) {
+            g.OBJECTS.length = 0; // 🚨 连根拔起，清空原版动物！
             const r = prev.apply(this, arguments);
             try {
                 if (this.mode === 'hs' && this.hs && this.hs.order) {
                     for (let i = 0; i < this.hs.order.length; i++) {
                         this.hs.order[i].terrain = g.genTerrain();
                         this.hs.order[i]._armorHits = new Set();
+                        this.hs.order[i]._usedPatterns = new Set(); // 初始化使用记录
                     }
                 }
             } catch (e) {}
             return r;
         } },
+        // 4. 拦截交接遮罩
         'game._hsHandoff': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             try {
@@ -51,6 +57,7 @@ g.ModEngine.registerMod('mod_modern', {
             } catch (e) {}
             return r;
         } },
+        // 5. 战斗中刷新攻击栏
         'game._hsBattle': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             updateAttackDock(this);
@@ -61,6 +68,7 @@ g.ModEngine.registerMod('mod_modern', {
             updateAttackDock(this); 
             return r;
         } },
+        // 6. 放大圈叉标记（含空心方块、三角）
         'game._drawMarks': { wrap: prev => function(ctx, moves, skip) {
             for (const [key, res] of Object.entries(moves)) {
                 if (skip && skip.has(key)) continue;
@@ -76,16 +84,16 @@ g.ModEngine.registerMod('mod_modern', {
                 } else if (res === 'miss') {
                     ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(x + g.CELL / 2, y + g.CELL / 2, g.CELL / 2.5, 0, 7); ctx.stroke();
                 } else if (res === 'armor') {
-                    ctx.lineWidth = 5; ctx.strokeRect(x + 4, y + 4, g.CELL - 8, g.CELL - 8); // 空心方块
+                    ctx.lineWidth = 5; ctx.strokeRect(x + 4, y + 4, g.CELL - 8, g.CELL - 8);
                 } else if (res === 'recon') {
                     ctx.lineWidth = 4; ctx.beginPath();
                     ctx.moveTo(x + g.CELL / 2, y + 5); ctx.lineTo(x + g.CELL - 5, y + g.CELL - 5); ctx.lineTo(x + 5, y + g.CELL - 5);
-                    ctx.closePath(); ctx.stroke(); // 空心三角
+                    ctx.closePath(); ctx.stroke();
                 }
                 ctx.restore();
             }
         } },
-        'game._hsClick': { wrap: prev => function() { return; } } // 禁用原版点击，全靠拖拽
+        'game._hsClick': { wrap: prev => function() { return; } } // 禁用原版点击
     }
 });
 
@@ -102,18 +110,18 @@ function updateAttackDock(gameInstance) {
         document.body.appendChild(dock);
     }
     dock.innerHTML = '';
-    if (!me._usedPatterns) me._usedPatterns = new Set();
 
     me.objs.forEach(obj => {
+        // 如果这个单位已经被击沉，不显示
         if (!obj.placed || obj.sunk()) return;
-        const unitData = ARMORY_DATA.A.find(u => u.id === obj.key);
-        if (!unitData || !unitData.patterns) return;
+        // 核心修复：必须确保对象上有我们自定义的 patterns 属性，而不是去 ARMORY_DATA 里找（因为可能有新加的鱿鱼）
+        if (!obj.patterns) return; 
 
         const unitCol = document.createElement('div');
         unitCol.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:8px;';
         unitCol.innerHTML = `<div style="color:#fff;font-size:14px;font-weight:bold;">${obj.name}</div>`;
 
-        unitData.patterns.forEach((pat, idx) => {
+        obj.patterns.forEach((pat, idx) => {
             const btn = document.createElement('div');
             const isUsed = me._usedPatterns.has(obj.key + '_' + idx);
             btn.style.cssText = `padding:8px 12px;border-radius:6px;font-size:14px;cursor:${isUsed ? 'not-allowed' : 'pointer'};border:2px solid; width:100px; text-align:center; font-weight:bold;`;
@@ -124,7 +132,7 @@ function updateAttackDock(gameInstance) {
                 btn.style.background = pat.type === 'attack' ? '#4a1515' : '#15304a';
                 btn.style.color = pat.type === 'attack' ? '#ff6b6b' : '#6bafff';
                 btn.style.borderColor = pat.type === 'attack' ? '#ff2422' : '#3498db';
-                btn.onpointerdown = (e) => startAttackDrag(e, gameInstance, me, obj, unitData, pat, idx);
+                btn.onpointerdown = (e) => startAttackDrag(e, gameInstance, me, obj, pat, idx);
             }
             unitCol.appendChild(btn);
         });
@@ -132,9 +140,9 @@ function updateAttackDock(gameInstance) {
     });
 }
 
-function startAttackDrag(e, gameInstance, me, obj, unitData, pat, patIdx) {
+function startAttackDrag(e, gameInstance, me, obj, pat, patIdx) {
     e.preventDefault();
-    dragState = { gameInstance, me, obj, unitData, pat, patIdx, ghost: null };
+    dragState = { gameInstance, me, obj, pat, patIdx, ghost: null };
     const ghost = document.createElement('div');
     ghost.style.cssText = `position:fixed;pointer-events:none;z-index:9999;display:grid;grid-template-columns:repeat(${pat.w}, ${g.CELL}px);grid-template-rows:repeat(${pat.h}, ${g.CELL}px);gap:1px;opacity:0.7;`;
     for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) {
@@ -255,7 +263,7 @@ function createModernLobby() {
     
     const lobby = document.createElement('div');
     lobby.id = 'modern-lobby';
-    lobby.style.cssText = 'position:fixed;inset:0;z-index:850;background:#1a1e1a;color:#d4d4d4;display:flex;flex-direction:column;align-items:center;justify-content:center;user-select:none;';
+    lobby.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#1a1e1a;color:#d4d4d4;display:flex;flex-direction:column;align-items:center;justify-content:center;user-select:none;'; // 拔高 z-index
     lobby.innerHTML = `
         <div style="text-align:center;margin-bottom:50px;"><h1 style="color:#4CAF50;letter-spacing:4px;font-size:48px;margin:0;">现代战争</h1></div>
         <div style="display:flex;align-items:center;background:#2a2e2a;padding:20px 40px;border-radius:12px;border:2px solid #4CAF50;margin-bottom:40px;">
@@ -279,7 +287,7 @@ function injectFactionUI(ov, gameInstance, onComplete) {
     const facDiv = document.createElement('div'); facDiv.style.cssText = 'display:flex;flex-direction:column;align-items:center;';
     facDiv.innerHTML = `<h2 style="color:#3498db;font-size:32px;margin-bottom:30px;">请选择阵营</h2>
         <div style="display:flex;gap:30px;">
-            <button class="fac-btn" data-fac="A" style="padding:20px 50px;font-size:24px;background:transparent;color:#fff;border:3px solid #4CAF50;border-radius:12px;cursor:pointer;">阵营 A</button>
+            <button class="fac-btn" style="padding:20px 50px;font-size:24px;background:transparent;color:#fff;border:3px solid #4CAF50;border-radius:12px;cursor:pointer;">阵营 A</button>
             <button id="skip-fac" style="padding:20px 50px;font-size:24px;background:#555;color:#ccc;border:none;border-radius:12px;cursor:pointer;">测试跳过</button>
         </div>`;
     ov.appendChild(facDiv);
@@ -295,7 +303,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
     
     armoryDiv.innerHTML = `
         <div style="display:flex;justify-content:space-between;margin-bottom:20px;">
-            <h2 style="color:#e67e22;margin:0;font-size:36px;">阵营 ${faction} 军火库</h2>
+            <h2 style="color:#e67e22;margin:0;font-size:36px;">军火库</h2>
             <div style="color:#ccc;font-size:22px;">已选: <span id="arm-count" style="color:#4CAF50;font-size:30px;">0</span>/6</div>
         </div>
         <div style="display:flex;flex:1;gap:30px;min-height:0;">
@@ -323,24 +331,13 @@ function showArmory(ov, faction, gameInstance, onComplete) {
             let shapeHTML = `<div style="position:relative;width:${(maxC+1)*16}px;height:${(maxR+1)*16}px;margin:15px auto;">`;
             u.shape.forEach(([r,c])=>{shapeHTML+=`<div style="position:absolute;left:${c*16}px;top:${r*16}px;width:14px;height:14px;background:${isSelected?'#4CAF50':'#888'};border-radius:3px;"></div>`;});
             shapeHTML += `</div>`;
-            card.innerHTML = `<div style="font-weight:bold;font-size:24px;color:#fff;margin-bottom:5px;">${u.name}</div>${shapeHTML}<div style="font-size:18px;color:#e67e22;font-weight:bold;">${u.traits}</div><div style="font-size:16px;color:#3498db;">${u.patterns.map(p=>p.name).join('/')}</div>`;
+            card.innerHTML = `<div style="font-weight:bold;font-size:24px;color:#fff;margin-bottom:5px;">${u.name}</div>${shapeHTML}<div style="font-size:18px;color:#e67e22;font-weight:bold;">${u.traits}</div>`;
             
-            // 点击显示详情
             card.onclick = () => {
                 if (selectedIds.includes(u.id)) { selectedIds = selectedIds.filter(id => id !== u.id); } 
                 else { if (selectedIds.length >= 6) return alert("最多6个"); selectedIds.push(u.id); }
                 render();
             };
-            // 悬停/长按详情
-            let hoverT = null;
-            const tip = document.createElement('div');
-            tip.style.cssText = 'display:none;position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:15px;background:rgba(0,0,0,0.95);border:2px solid #4CAF50;color:#ccc;padding:20px;border-radius:8px;width:280px;font-size:18px;text-align:left;z-index:10000;pointer-events:none;white-space:pre-wrap;';
-            tip.innerHTML = `<b style="color:#fff;font-size:22px;">${u.name}</b><br><br>${u.desc}`;
-            card.appendChild(tip);
-            card.onmouseenter = () => hoverT = setTimeout(()=>tip.style.display='block', 500);
-            card.onmouseleave = () => { clearTimeout(hoverT); tip.style.display='none'; };
-            card.ontouchstart = () => hoverT = setTimeout(()=>tip.style.display='block', 500);
-            card.ontouchend = () => { clearTimeout(hoverT); tip.style.display='none'; };
             gridArea.appendChild(card);
         });
 
@@ -364,26 +361,26 @@ function showArmory(ov, faction, gameInstance, onComplete) {
     confirmBtn.onclick = () => {
         if (selectedIds.length !== 6) return;
         try {
-            // 【终极魔法：偷梁换柱】
             const selectedDefs = selectedIds.map(id => {
                 const data = units.find(x => x.id === id);
                 return { key: id, name: data.name, cells: data.shape, _adj: [0,0], img: 'img/black.png' };
             });
             
-            // 1. 覆盖全局 OBJECTS，让原版底层画船坞时画出我们的装备
+            // 把玩家选中的装备强行塞进 OBJECTS，让底层船坞画出它们
             g.OBJECTS.length = 0;
             selectedDefs.forEach(d => g.OBJECTS.push(d));
 
-            // 2. 生成实例，挂载属性，塞给当前玩家
             const P = gameInstance.hs.order[gameInstance.hs.idx]; 
             P.objs = selectedDefs.map(def => {
                 const obj = new g.AObject(def);
-                obj.traitsStr = units.find(u => u.id === obj.key).traits;
+                const data = units.find(u => u.id === obj.key);
+                obj.traitsStr = data.traits;
+                obj.patterns = data.patterns; // 🚨 把攻击方式直接绑在对象上！
                 return obj;
             });
             gameInstance.myObjs = P.objs;
 
-            // 3. 强行重绘船坞
+            // 重绘船坞！
             gameInstance._buildDock();
             gameInstance.drawAll();
         } catch (e) { console.error(e); }
