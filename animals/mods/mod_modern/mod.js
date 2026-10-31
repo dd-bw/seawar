@@ -1,4 +1,4 @@
-/* ===== 现代战争模组 · 终极除铬版 ===== */
+/* ===== 现代战争模组 · 蓝色大肥鱼名誉保卫战版 ===== */
 (function (g) {
 'use strict';
 
@@ -8,38 +8,38 @@ g.ModEngine.registerMod('mod_modern', {
     config: { boardSize: 20, cell: 22 },
     objects: [],
     patches: {
-        // 1. 拦截初始化，强行弹出大厅
+        // 1. 始终压制原版大厅
         'game._bindUI': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
-            setTimeout(() => { try { createModernLobby(); } catch (e) {} }, 100);
+            try { createModernLobby(); } catch (e) {}
             return r;
         } },
-        // 2. 拦截退出，强行重新挂载大厅（解决白屏）
+        // 2. 退出对战强制弹回
         'game._backToMenu': { wrap: prev => function(reason) {
             const r = prev.apply(this, arguments);
             try { 
                 document.getElementById('attack-dock')?.remove();
-                document.getElementById('modern-lobby')?.remove(); // 删掉旧的
-                setTimeout(createModernLobby, 50); // 重新建一个
+                createModernLobby(); // 里面包含了强杀原版大厅的逻辑
             } catch (e) {}
             return r;
         } },
-        // 3. 拦截开始游戏，从源头干掉动物数据
+        // 3. 开局骗过地形生成
         'game.startHotseat': { wrap: prev => function(n) {
-            g.OBJECTS.length = 0; // 🚨 连根拔起，清空原版动物！
+            g.OBJECTS.length = 0; // 清空动物
+            for(let i=0; i<6; i++) g.OBJECTS.push({ key: 'dummy'+i, name: '空', cells: [[0,0]], _adj: [0,0] }); // 填假方块防死循环
             const r = prev.apply(this, arguments);
             try {
                 if (this.mode === 'hs' && this.hs && this.hs.order) {
                     for (let i = 0; i < this.hs.order.length; i++) {
                         this.hs.order[i].terrain = g.genTerrain();
                         this.hs.order[i]._armorHits = new Set();
-                        this.hs.order[i]._usedPatterns = new Set(); // 初始化使用记录
+                        this.hs.order[i]._usedPatterns = new Set();
                     }
                 }
             } catch (e) {}
             return r;
         } },
-        // 4. 拦截交接遮罩
+        // 4. 拦截交接界面
         'game._hsHandoff': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             try {
@@ -57,7 +57,7 @@ g.ModEngine.registerMod('mod_modern', {
             } catch (e) {}
             return r;
         } },
-        // 5. 战斗中刷新攻击栏
+        // 5. 战斗刷新
         'game._hsBattle': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             updateAttackDock(this);
@@ -68,7 +68,7 @@ g.ModEngine.registerMod('mod_modern', {
             updateAttackDock(this); 
             return r;
         } },
-        // 6. 放大圈叉标记（含空心方块、三角）
+        // 6. 放大圈叉
         'game._drawMarks': { wrap: prev => function(ctx, moves, skip) {
             for (const [key, res] of Object.entries(moves)) {
                 if (skip && skip.has(key)) continue;
@@ -93,12 +93,21 @@ g.ModEngine.registerMod('mod_modern', {
                 ctx.restore();
             }
         } },
-        'game._hsClick': { wrap: prev => function() { return; } } // 禁用原版点击
+        // 7. 禁用原版点击
+        'game._hsClick': { wrap: prev => function() { return; } }
     }
 });
 
 /* ================= 拖拽攻击逻辑 ================= */
 let dragState = null;
+function getUnitData(key) {
+    for(let f in ARMORY_DATA) {
+        let u = ARMORY_DATA[f].find(x => x.id === key);
+        if (u) return u;
+    }
+    return null;
+}
+
 function updateAttackDock(gameInstance) {
     let dock = document.getElementById('attack-dock');
     if (gameInstance.phase !== 'battle') { if (dock) dock.remove(); return; }
@@ -112,10 +121,9 @@ function updateAttackDock(gameInstance) {
     dock.innerHTML = '';
 
     me.objs.forEach(obj => {
-        // 如果这个单位已经被击沉，不显示
         if (!obj.placed || obj.sunk()) return;
-        // 核心修复：必须确保对象上有我们自定义的 patterns 属性，而不是去 ARMORY_DATA 里找（因为可能有新加的鱿鱼）
-        if (!obj.patterns) return; 
+        // 🚨 核心修复：直接从 obj 实例上取我们硬挂上去的 patterns
+        if (!obj.patterns) return;
 
         const unitCol = document.createElement('div');
         unitCol.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:8px;';
@@ -257,13 +265,15 @@ const ARMORY_DATA = {
 };
 
 function createModernLobby() {
-    if (document.getElementById('modern-lobby')) return;
+    const oldLobby = document.getElementById('lobby'); if (oldLobby) oldLobby.style.display = 'none'; // 绝对压制
     const oldPanel = document.getElementById('hsPanel'); if (oldPanel) oldPanel.style.display = 'none';
-    const oldLobby = document.getElementById('lobby'); if (oldLobby) oldLobby.classList.add('hidden');
     
-    const lobby = document.createElement('div');
+    let lobby = document.getElementById('modern-lobby');
+    if (lobby) { lobby.style.display = 'flex'; return; } // 已存在则唤醒
+
+    lobby = document.createElement('div');
     lobby.id = 'modern-lobby';
-    lobby.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#1a1e1a;color:#d4d4d4;display:flex;flex-direction:column;align-items:center;justify-content:center;user-select:none;'; // 拔高 z-index
+    lobby.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#1a1e1a;color:#d4d4d4;display:flex;flex-direction:column;align-items:center;justify-content:center;user-select:none;'; 
     lobby.innerHTML = `
         <div style="text-align:center;margin-bottom:50px;"><h1 style="color:#4CAF50;letter-spacing:4px;font-size:48px;margin:0;">现代战争</h1></div>
         <div style="display:flex;align-items:center;background:#2a2e2a;padding:20px 40px;border-radius:12px;border:2px solid #4CAF50;margin-bottom:40px;">
@@ -361,12 +371,12 @@ function showArmory(ov, faction, gameInstance, onComplete) {
     confirmBtn.onclick = () => {
         if (selectedIds.length !== 6) return;
         try {
+            // 🚨【超级硬核手术：强行挂载属性与替换】🚨
             const selectedDefs = selectedIds.map(id => {
                 const data = units.find(x => x.id === id);
                 return { key: id, name: data.name, cells: data.shape, _adj: [0,0], img: 'img/black.png' };
             });
             
-            // 把玩家选中的装备强行塞进 OBJECTS，让底层船坞画出它们
             g.OBJECTS.length = 0;
             selectedDefs.forEach(d => g.OBJECTS.push(d));
 
@@ -374,14 +384,15 @@ function showArmory(ov, faction, gameInstance, onComplete) {
             P.objs = selectedDefs.map(def => {
                 const obj = new g.AObject(def);
                 const data = units.find(u => u.id === obj.key);
+                // 纯手工焊接：把原版不认识的数据强行插入实例！
                 obj.traitsStr = data.traits;
-                obj.patterns = data.patterns; // 🚨 把攻击方式直接绑在对象上！
+                obj.patterns = data.patterns; 
                 return obj;
             });
             gameInstance.myObjs = P.objs;
 
-            // 重绘船坞！
-            gameInstance._buildDock();
+            // 逼原版底层重画 DOM 船坞
+            gameInstance._buildDock(); 
             gameInstance.drawAll();
         } catch (e) { console.error(e); }
         ov.style.display = 'none';
