@@ -1,4 +1,4 @@
-/* ===== 现代战争模组 · 降维打击版 ===== */
+/* ===== 现代战争模组 · 星舰帆船版 ===== */
 (function (g) {
 'use strict';
 
@@ -7,7 +7,6 @@ g.ModEngine.registerMod('mod_modern', {
     requires: ['mode_default'],
     config: { boardSize: 20, cell: 22 },
     
-    // 注册战车
     objects: [
         { name: 'A_m1', label: 'M1艾布拉姆斯', img: 'img/black.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
         { name: 'A_f35', label: 'F35闪电II', img: 'img/black.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] },
@@ -45,56 +44,50 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 🚨 核心手术：完全接管交接界面，不给原版任何插入假数据的机会
+        // 🚨 终极劫持：只把原版按钮隐藏，用我们的逻辑接管
         'game._hsHandoff': { wrap: prev => function() {
-            const P = this.hs.order[this.hs.idx];
-            this.phase = 'hs-handoff';
-            this.terrain = P.terrain; 
-            this.myObjs = P.objs; 
-            
-            let ov = document.getElementById('hsOv');
-            if (!ov) {
-                ov = document.createElement('div'); ov.id = 'hsOv';
-                ov.style.cssText = 'position:fixed;inset:0;z-index:850;background:#0b1c2c;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;color:#dfe9f3;font-size:18px;';
-                document.body.appendChild(ov);
-            }
-            ov.style.display = 'flex';
-            ov.innerHTML = '';
-            
-            const h = document.createElement('div');
-            h.textContent = '请把设备交给 ' + P.name + '（其他人回避，不要偷看部署）';
-            const b = document.createElement('button');
-            b.textContent = '我是' + P.name + '，开始部署';
-            b.style.cssText = 'font-size:16px;padding:10px 22px; cursor:pointer;';
-            
-            b.onclick = () => {
-                ov.style.display = 'none';
-                injectFactionUI(ov, this, () => {
-                    // 🚨 玩家选完装备并点确认后的最终着陆点
-                    this.phase = 'deploy';
-                    this._hsShowStd(true);
-                    this._show('shipbar', true);
-                    this.setStatus(P.name + '：从下方拖动物体部署');
-                    
-                    // 强行刷新底层数据池
-                    const selected = P.objs; 
-                    OBJECTS.length = 0;
-                    selected.forEach(o => {
-                        OBJECTS.push({ key: o.key, name: o.name, cells: o.base, _adj: o._adj || [0,0], img: 'img/black.png' });
+            const r = prev.apply(this, arguments);
+            const ov = document.getElementById('hsOv');
+            if (!ov) return r;
+            const origBtn = ov.querySelector('button'); 
+            if (origBtn) {
+                origBtn.style.display = 'none';
+                const myBtn = document.createElement('button');
+                myBtn.textContent = '我是' + this.hs.order[this.hs.idx].name + '，开始部署';
+                myBtn.style.cssText = 'font-size:16px;padding:10px 22px;margin-top:10px;cursor:pointer;';
+                
+                myBtn.onclick = () => {
+                    ov.style.display = 'none';
+                    injectFactionUI(ov, this, () => {
+                        const P = this.hs.order[this.hs.idx];
+                        this.myObjs = P.objs; 
+                        OBJECTS.length = 0;
+                        P.objs.forEach(o => {
+                            OBJECTS.push({ key: o.key, name: o.name, cells: o.base, _adj: o._adj || [0,0], img: 'img/black.png' });
+                        });
+
+                        // 调用原版的进入部署
+                        origBtn.click();
+                        
+                        // 🚨 强行电焊：等原版建好新画布后，直接把我们的 pointer 事件焊上去！
+                        setTimeout(() => {
+                            this._buildDock();
+                            // 这里直接把原版的指针事件绑到新的 canvas 上！
+                            if (this.mineC) {
+                                this.mineC.style.touchAction = 'none';
+                                this.mineC.replaceWith(this.mineC.cloneNode(true)); // 洗掉旧事件
+                                this.mineC = document.getElementById('mineC');
+                                this.mctx = this.mineC.getContext('2d');
+                                // 调用原版的核心绑定逻辑
+                                this._pointer(); 
+                                this.drawAll();
+                            }
+                        }, 100);
                     });
-                    
-                    // 此时原版状态机已经完全被我们控制，重建船坞绝对能绑定拖拽事件
-                    this._buildDock();
-                    this.drawAll();
-                });
-            };
-            const x = document.createElement('button');
-            x.textContent = '退出对战';
-            x.style.cssText = 'font-size:13px;padding:6px 16px;margin-top:4px;background:#26303e;color:#9ab;border:1px solid #456;border-radius:4px;cursor:pointer;';
-            x.onclick = () => { this._exitGame(); };
-            
-            ov.append(h, b, x);
-            this._hsDrawAll();
+                };
+                ov.appendChild(myBtn);
+            }
+            return r;
         } },
 
         'game._hsBattle': { wrap: prev => function() {
@@ -134,18 +127,6 @@ g.ModEngine.registerMod('mod_modern', {
         'game._hsClick': { wrap: prev => function() { return; } }
     }
 });
-
-function openModsAndHide(elem) {
-    elem.style.display = 'none';
-    if (g.game && typeof g.game._openMods === 'function') g.game._openMods();
-    const timer = setInterval(() => {
-        const p = document.getElementById('modsPanel');
-        if (!p || p.classList.contains('hidden') || p.style.display === 'none') {
-            clearInterval(timer);
-            elem.style.display = 'flex';
-        }
-    }, 300);
-}
 
 let dragState = null;
 function updateAttackDock(gameInstance) {
@@ -212,7 +193,7 @@ function moveAttackGhost(e) {
 
 function dropAttack(e) {
     document.removeEventListener('pointermove', moveAttackGhost);
-    document.removeEventListener('pointerup', dropAttack);
+    document.addEventListener('pointerup', dropAttack);
     if (!dragState) return;
     if (dragState.ghost) dragState.ghost.remove();
     const { gameInstance, me, obj, pat, patIdx } = dragState;
