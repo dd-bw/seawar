@@ -701,7 +701,31 @@ function loadModScripts(dirs, bases) {
             document.head.appendChild(s);
         };
         tryOne();
-    })));
+    }))).then(loaded => {
+        /* 装载失败完整报告: 语法错误时 <script> 的 onerror 不触发,
+         * 脚本"下载成功"却没执行没注册 —— 按注册表对账揪出来 */
+        try {
+            const reg = global.MODS_REG || {};
+            const bad = (dirs || []).filter(d =>
+              loaded.includes(d) && !reg[d]);
+            if (bad.length) {
+                console.error('[mods] ✗ 以下模组脚本已下载但未能注册'
+                  + ' —— 几乎都是 mod.js 语法错误(或漏调 registerMod):');
+                for (const d of bad)
+                    console.error('   ✗ ' + d + ' -> ' + modBase(d) + d
+                      + '/mod.js : 往上翻控制台里该文件的红色报错'
+                      + '(含行号)即为问题所在');
+            }
+            const miss = (dirs || []).filter(d => !loaded.includes(d));
+            if (miss.length) {
+                console.error('[mods] ✗ 以下模组脚本加载失败(404/网络):');
+                for (const d of miss)
+                    console.error('   ✗ ' + d + ' : 所有候选路径均未命中 '
+                      + bs.map(b => b + d + '/mod.js').join(' | '));
+            }
+        } catch (e) {}
+        return loaded;
+    });
 }
 
 /* 模组资源前缀: dir 实际装载成功的候选前缀(未装载/回退用 'mods/') */

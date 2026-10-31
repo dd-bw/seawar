@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.10.31-12';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.10.31-13';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -225,7 +225,11 @@ function _modsBoot(forcedDirs) {
         JSON.parse(JSON.stringify(o)));
     const r2 = ModEngine.applyMods(res.order, reg, C, window.Game);
     MODS.errors = MODS.errors.concat(r2.errors);
-    if (r2.errors.length) MODS.err = r2.errors.join('; ');
+    if (r2.errors.length) {
+      MODS.err = r2.errors.join('; ');
+      console.error('[mods] ✗ 装配失败完整报告(模组已装载但补丁出错):');
+      for (const e of r2.errors) console.error('   ✗ ' + e);
+    }
   }
   /* 判定未被补丁时: 用合并后的声明式规则合成默认实现 */
   if (!C.__patched.has('canPlace'))
