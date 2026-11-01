@@ -1,4 +1,4 @@
- /* ===== 现代战争模组 · 降维打击终极版 ===== */
+ /* ===== 现代战争模组 · 大肥鱼究极雪耻版 ===== */
 (function (g) {
 'use strict';
 
@@ -7,7 +7,7 @@ g.ModEngine.registerMod('mod_modern', {
     requires: ['mode_default'],
     config: { boardSize: 20, cell: 22 },
     
-    // 这里定义的所有东西，最终会被推入全局 OBJECTS
+    // 名字必须全小写，不带任何路径。引擎会自动去找 mods/mod_modern/img/xxx.png
     objects: [
         { name: 'A_m1', label: 'M1艾布拉姆斯', img: 'm1.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
         { name: 'A_f35', label: 'F35闪电II', img: 'f35.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] },
@@ -147,15 +147,7 @@ g.ModEngine.registerMod('mod_modern', {
 
         // 3. 军火库接管
         'game._hsHandoff': { wrap: prev => function() {
-            // 🚨 直接执行原版，生成基础界面
             const r = prev.apply(this, arguments);
-            
-            const P = this.hs.order[this.hs.idx];
-            
-            // 🚨 核心：给每个玩家生成不同的地图
-            this.terrain = g.Core.genTerrain(); 
-            P.terrain = this.terrain;
-
             const ov = document.getElementById('hsOv');
             if (!ov) return r;
             const origBtn = ov.querySelector('button'); 
@@ -168,60 +160,24 @@ g.ModEngine.registerMod('mod_modern', {
                 
                 myBtn.onclick = () => {
                     ov.style.display = 'none';
-                    
-                    // 弹出军火库
-                    showArmory(this, (selectedUnits) => {
-                        // 选完之后，重写玩家的 objs
-                        P.objs = selectedUnits.map(u => {
-                            // 实例化原版对象
-                            const obj = new g.AObject({
-                                key: u.id, name: u.name, cells: u.shape, _adj: [0,0], img: u.img
-                            });
-                            obj.patterns = u.patterns;
-                            obj.traitsStr = u.traits;
-                            obj._img = u.img;
-                            return obj;
-                        });
+                    injectFactionUI(ov, this, () => {
+                        origBtn.click(); // 触发原版进入 deploy 阶段
                         
-                        this.myObjs = P.objs;
-                        
-                        // 🚨 强行重置状态，绕过原版逻辑
-                        this.phase = 'deploy';
-                        this._hsShowStd(true); // 显示标准板
-                        this._show('shipbar', true);
-                        this.setStatus(P.name + '：请拖动你的单位进行部署');
-
-                        // 替换全局 OBJECTS 以便底层绘制和拖拽
-                        if (typeof OBJECTS !== 'undefined') {
-                            OBJECTS.length = 0;
-                            P.objs.forEach(o => {
-                                OBJECTS.push({ key: o.key, name: o.name, cells: o.base, _adj: [0,0], img: o._img });
-                            });
-                        }
-                        
-                        // 强行重绘船坞（这是必须的，否则拖拽绑不上）
-                        this._buildDock();
-                        this.drawAll();
+                        // 🚨 延迟重建 DOM，让新选中的单位能正确绑定拖拽事件
+                        setTimeout(() => {
+                            this._buildDock();
+                            this.drawAll();
+                        }, 50);
                     });
                 };
+                ov.appendChild(myBtn);
             }
             return r;
         } },
 
-        // 3. 战斗接管
-        'game._hsBattle': { wrap: prev => function() { 
-            const r = prev.apply(this, arguments); 
-            updateAttackDock(this); 
-            return r; 
-        } },
-        'game._hsAfterShot': { wrap: prev => function(me, keepTurn) { 
-            const r = prev.apply(this, arguments); 
-            updateAttackDock(this); 
-            return r; 
-        } },
-
-        // 4. 屏蔽原版开火点击（因为我们要用拖拽）
-        'game._hsClick': { wrap: prev => function() { return; } },
+        // 4. 战斗刷新
+        'game._hsBattle': { wrap: prev => function() { const r = prev.apply(this, arguments); updateAttackDock(this); return r; } },
+        'game._hsAfterShot': { wrap: prev => function(me, keepTurn) { const r = prev.apply(this, arguments); updateAttackDock(this); return r; } },
 
         // 5. 绘制特殊符号
         'game._drawMarks': { wrap: prev => function(ctx, moves, skip) {
@@ -252,14 +208,16 @@ g.ModEngine.registerMod('mod_modern', {
     }
 });
 
-const ARMORY_DATA = [
-    { id: 'A_m1', name: 'M1艾布拉姆斯', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '重甲III', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], img: 'm1.png' },
-    { id: 'A_f35', name: 'F35闪电II', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '隐身IV', patterns: [ { name: '2x4伤害', type: 'attack', w: 4, h: 2 }, { name: '4x4侦查', type: 'recon', w: 4, h: 4 } ], img: 'f35.png' },
-    { id: 'A_ford', name: '福特级航母', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]], traits: '重甲II，破甲I', patterns: [ { name: '2x6伤害', type: 'attack', w: 6, h: 2 }, { name: '3x4伤害', type: 'attack', w: 4, h: 3 } ], img: 'ford.png' },
-    { id: 'A_bradley', name: '布雷德利战车', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '无', patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 }, { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ], img: 'bradley.png' },
-    { id: 'A_m109', name: 'M109帕拉丁', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]], traits: '破甲II', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], img: 'm109.png' },
-    { id: 'A_a10', name: 'A10疣猪', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '破甲II', patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 }, { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ], img: 'a10.png' }
-];
+const ARMORY_DATA = {
+    A: [
+        { id: 'A_m1', name: 'M1艾布拉姆斯', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '重甲III', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], desc: '主战坦克。' },
+        { id: 'A_f35', name: 'F35闪电II', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '隐身IV', patterns: [ { name: '2x4伤害', type: 'attack', w: 4, h: 2 }, { name: '4x4侦查', type: 'recon', w: 4, h: 4 } ], desc: '隐身战机。' },
+        { id: 'A_ford', name: '福特级航母', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]], traits: '重甲II，破甲I', patterns: [ { name: '2x6伤害', type: 'attack', w: 6, h: 2 }, { name: '3x4伤害', type: 'attack', w: 4, h: 3 } ], desc: '航母。' },
+        { id: 'A_bradley', name: '布雷德利战车', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '无', patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 }, { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ], desc: '战车。' },
+        { id: 'A_m109', name: 'M109帕拉丁', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]], traits: '破甲II', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], desc: '榴弹炮。' },
+        { id: 'A_a10', name: 'A10疣猪', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '破甲II', patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 }, { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ], desc: '攻击机。' }
+    ]
+};
 
 function createModernLobby() {
     const oldLobby = document.getElementById('lobby'); if (oldLobby) oldLobby.style.display = 'none'; 
@@ -300,6 +258,7 @@ function injectFactionUI(ov, gameInstance, onComplete) {
 
 function showArmory(ov, faction, gameInstance, onComplete) {
     let selectedIds = [];
+    const units = ARMORY_DATA[faction] || [];
     const armoryDiv = document.createElement('div');
     armoryDiv.id = 'mw-armory';
     armoryDiv.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;background:#1a1e1a;padding:30px;box-sizing:border-box;';
@@ -318,7 +277,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
         </div>
         <div style="margin-top:20px;text-align:center;"><button id="confirm-armory" style="padding:20px 100px;font-size:28px;background:#555;color:#aaa;border:none;border-radius:12px;cursor:not-allowed;transition:all 0.2s;">确认部署</button></div>
     `;
-    document.body.appendChild(armoryDiv);
+    ov.appendChild(armoryDiv);
 
     const gridArea = armoryDiv.querySelector('#gridArea');
     const listDiv = armoryDiv.querySelector('#selected-list');
@@ -326,7 +285,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
 
     const render = () => {
         gridArea.innerHTML = '';
-        ARMORY_DATA.forEach(u => {
+        units.forEach(u => {
             const isSelected = selectedIds.includes(u.id);
             const card = document.createElement('div');
             card.style.cssText = `background:${isSelected ? '#1e2f1e' : '#111'};border:3px solid ${isSelected ? '#4CAF50' : '#444'};padding:20px;border-radius:12px;cursor:pointer;text-align:center;position:relative;transition:all 0.2s;`;
@@ -342,6 +301,14 @@ function showArmory(ov, faction, gameInstance, onComplete) {
                 <div style="font-size:18px;color:#e67e22;font-weight:bold;margin-top:8px;">${u.traits}</div>
             `;
             
+            let hoverTimer = null;
+            const tooltip = document.createElement('div');
+            tooltip.style.cssText = 'display:none;position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:15px;background:rgba(0,0,0,0.95);border:2px solid #4CAF50;color:#ccc;padding:20px;border-radius:8px;width:320px;font-size:18px;text-align:left;white-space:pre-wrap;z-index:10000;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,0.8);';
+            tooltip.innerHTML = `<b style="color:#fff;font-size:22px;">${u.name} 属性详情：</b><br><br>${u.desc}`;
+            card.appendChild(tooltip);
+            card.onmouseenter = () => { hoverTimer = setTimeout(() => { tooltip.style.display = 'block'; }, 500); };
+            card.onmouseleave = () => { clearTimeout(hoverTimer); tooltip.style.display = 'none'; };
+
             card.onclick = () => {
                 if (selectedIds.includes(u.id)) { selectedIds = selectedIds.filter(id => id !== u.id); } 
                 else { if (selectedIds.length >= 6) return alert("最多6个"); selectedIds.push(u.id); }
@@ -352,7 +319,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
 
         listDiv.innerHTML = '';
         selectedIds.forEach(id => {
-            const u = ARMORY_DATA.find(x => x.id === id);
+            const u = units.find(x => x.id === id);
             const item = document.createElement('div');
             item.style.cssText = 'background:#333;padding:15px;border-radius:8px;display:flex;justify-content:space-between;border-left:8px solid #4CAF50;';
             item.innerHTML = `<span style="color:#fff;font-size:20px;font-weight:bold;">${u.name}</span><span style="color:#e74c3c;cursor:pointer;font-size:28px;">×</span>`;
