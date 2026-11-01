@@ -34,6 +34,46 @@ g.ModEngine.registerMod('mod_modern', {
         'game._bindUI': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
             setTimeout(() => { try { createModernLobby(); } catch (e) {} }, 100);
+            /* 快捷键治理(捕获阶段先于原版冒泡监听):
+             * P 调试面板对现代战争无用 → 删除;
+             * 交接页 Enter 原版直进部署会绕过军火库 → 覆盖为触发军火库按钮 */
+            if (typeof window !== 'undefined' && !window._mwKeyBound) {
+                window._mwKeyBound = true;
+                window.addEventListener('keydown', (e) => {
+                    const g2 = window.game;
+                    if (!g2) return;
+                    const tag = e.target && e.target.tagName;
+                    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+                    if (e.key === 'p' || e.key === 'P') {
+                        e.stopImmediatePropagation();
+                        e.preventDefault();
+                        return;
+                    }
+                    if (e.key === 'Enter'
+                        && g2.phase === 'hs-handoff') {
+                        /* 军火库/阵营页: 一律拦截原版直进部署, 防跳过;
+                         * 阵营页 Enter=继续; 军火库 Enter=选满 6 才确认 */
+                        const arm = document.getElementById('mw-armory');
+                        const fac = document.getElementById('mw-faction');
+                        e.stopImmediatePropagation();
+                        e.preventDefault();
+                        if (arm) {
+                            const cb = document
+                              .getElementById('confirm-armory');
+                            if (cb && cb.dataset.ready === '1') cb.click();
+                        } else if (fac) {
+                            const fb = fac.querySelector('.fac-btn');
+                            if (fb) fb.click();
+                        } else {
+                            const myBtn = (document.getElementById('hsOv')
+                              || { querySelector: () => null })
+                              .querySelector('button[data-mw]');
+                            if (myBtn) myBtn.click();
+                        }
+                        return;
+                    }
+                }, true);
+            }
             return r;
         } },
         'game._backToMenu': { wrap: prev => function(reason) {
@@ -47,6 +87,20 @@ g.ModEngine.registerMod('mod_modern', {
 
         // 2. 独立地形生成（使用 g.Core.genTerrain，避开顶层作用域报错）
         'game.startHotseat': { wrap: prev => function(n) {
+            /* 注入现代战争真实单位(带贴图路径): 军火库按 id 过滤,
+             * 摆放拖动与对局绘制都吃这份 OBJECTS */
+            if (typeof OBJECTS !== 'undefined') {
+                OBJECTS.length = 0;
+                ARMORY_DATA.A.forEach(u => {
+                    OBJECTS.push({ key: u.id, name: u.name,
+                      cells: u.shape, _adj: [0, 0],
+                      img: (typeof ModEngine !== 'undefined'
+                        && ModEngine.modBase
+                        ? ModEngine.modBase('mod_modern')
+                        : 'mods/') + 'mod_modern/img/'
+                        + u.id.slice(2).toLowerCase() + '.png' });
+                });
+            }
             const r = prev.apply(this, arguments);
             try {
                 if (this.mode === 'hs' && this.hs && this.hs.order) {
@@ -58,8 +112,37 @@ g.ModEngine.registerMod('mod_modern', {
                         this.hs.order[i]._usedPatterns = new Set();
                     }
                 }
+                /* 贴图直装: file:// 下 fetch 被 CORS 禁, <img> 标签不
+                 * 受限 —— 直接写入全局 IMG 缓存(键=单位 id), 装完
+                 * 重建物体坞并重绘 */
+                if (typeof IMG !== 'undefined') {
+                    let left = ARMORY_DATA.A.length;
+                    const done = () => {
+                        if (this._buildDock) this._buildDock();
+                        this.drawAll();
+                    };
+                    ARMORY_DATA.A.forEach(u => {
+                        const im = new Image();
+                        im.onload = () => { if (--left === 0) done(); };
+                        im.onerror = () => { if (--left === 0) done(); };
+                        im.src = (typeof ModEngine !== 'undefined'
+                          && ModEngine.modBase
+                          ? ModEngine.modBase('mod_modern')
+                          : 'mods/') + 'mod_modern/img/'
+                          + u.id.slice(2).toLowerCase() + '.png';
+                        IMG[u.id] = im;
+                    });
+                } else if (this._buildDock) this._buildDock();
             } catch (e) { console.error('独立地图生成报错:', e); }
             return r;
+        } },
+
+        // 2b. 强行覆盖原版攻击方式: 点击敌方海图不再开火,
+        // 只允许攻击坞拖放打击范围(技能模组开启时让位给技能瞄准)
+        'game._hsClick': { wrap: prev => function(P, r, c) {
+            if (this.mode === 'hs'
+                && !(this._skillOn && this._skillOn())) return;
+            return prev.apply(this, arguments);
         } },
 
         // 3. 军火库接管
@@ -71,6 +154,7 @@ g.ModEngine.registerMod('mod_modern', {
             if (origBtn) {
                 origBtn.style.display = 'none'; 
                 const myBtn = document.createElement('button');
+                myBtn.setAttribute('data-mw', '1');   // 快捷键覆盖绑定目标
                 myBtn.textContent = '我是' + this.hs.order[this.hs.idx].name + '，选择装备';
                 myBtn.style.cssText = 'font-size:16px;padding:10px 22px;margin-top:10px;cursor:pointer;background:#4CAF50;color:#fff;border:none;border-radius:6px;z-index:901;position:relative;';
                 
@@ -97,24 +181,25 @@ g.ModEngine.registerMod('mod_modern', {
 
         // 5. 绘制特殊符号
         'game._drawMarks': { wrap: prev => function(ctx, moves, skip) {
+            const CS = (typeof CELL !== 'undefined' ? CELL : 22);
             for (const [key, res] of Object.entries(moves)) {
                 if (skip && skip.has(key)) continue;
                 const [r, c] = key.split(',').map(Number);
-                const x = c * g.CELL, y = r * g.CELL;
+                const x = c * CS, y = r * CS;
                 ctx.save();
                 ctx.strokeStyle = '#ff2422'; ctx.lineWidth = 3; ctx.shadowColor = 'rgba(255,36,34,.9)'; ctx.shadowBlur = 6;
                 if (res === 'hit') {
                     ctx.lineWidth = 6; ctx.beginPath();
-                    ctx.moveTo(x + 4, y + 4); ctx.lineTo(x + g.CELL - 4, y + g.CELL - 4);
-                    ctx.moveTo(x + g.CELL - 4, y + 4); ctx.lineTo(x + 4, y + g.CELL - 4);
+                    ctx.moveTo(x + 4, y + 4); ctx.lineTo(x + CS - 4, y + CS - 4);
+                    ctx.moveTo(x + CS - 4, y + 4); ctx.lineTo(x + 4, y + CS - 4);
                     ctx.stroke();
                 } else if (res === 'miss') {
-                    ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(x + g.CELL / 2, y + g.CELL / 2, g.CELL / 2.5, 0, 7); ctx.stroke();
+                    ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(x + CS / 2, y + CS / 2, CS / 2.5, 0, 7); ctx.stroke();
                 } else if (res === 'armor') {
-                    ctx.lineWidth = 5; ctx.strokeRect(x + 4, y + 4, g.CELL - 8, g.CELL - 8);
+                    ctx.lineWidth = 5; ctx.strokeRect(x + 4, y + 4, CS - 8, CS - 8);
                 } else if (res === 'recon') {
                     ctx.lineWidth = 4; ctx.beginPath();
-                    ctx.moveTo(x + g.CELL / 2, y + 5); ctx.lineTo(x + g.CELL - 5, y + g.CELL - 5); ctx.lineTo(x + 5, y + g.CELL - 5);
+                    ctx.moveTo(x + CS / 2, y + 5); ctx.lineTo(x + CS - 5, y + CS - 5); ctx.lineTo(x + 5, y + CS - 5);
                     ctx.closePath(); ctx.stroke();
                 }
                 ctx.restore();
@@ -162,7 +247,7 @@ function createModernLobby() {
 
 function injectFactionUI(ov, gameInstance, onComplete) {
     ov.innerHTML = ''; ov.style.display = 'flex'; ov.style.zIndex = '850'; 
-    const facDiv = document.createElement('div'); facDiv.style.cssText = 'display:flex;flex-direction:column;align-items:center;';
+    const facDiv = document.createElement('div'); facDiv.id = 'mw-faction'; facDiv.style.cssText = 'display:flex;flex-direction:column;align-items:center;';
     facDiv.innerHTML = `<h2 style="color:#3498db;font-size:32px;margin-bottom:30px;">请选择阵营</h2>
         <div style="display:flex;gap:30px;">
             <button class="fac-btn" style="padding:20px 50px;font-size:24px;background:transparent;color:#fff;border:3px solid #4CAF50;border-radius:12px;cursor:pointer;">阵营 A</button>
@@ -175,6 +260,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
     let selectedIds = [];
     const units = ARMORY_DATA[faction] || [];
     const armoryDiv = document.createElement('div');
+    armoryDiv.id = 'mw-armory';
     armoryDiv.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;background:#1a1e1a;padding:30px;box-sizing:border-box;';
     
     armoryDiv.innerHTML = `
@@ -242,6 +328,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
         });
 
         armoryDiv.querySelector('#arm-count').textContent = selectedIds.length;
+        confirmBtn.dataset.ready = selectedIds.length === 6 ? '1' : '0';
         if (selectedIds.length === 6) { confirmBtn.style.background='#4CAF50'; confirmBtn.style.color='#fff'; confirmBtn.style.cursor='pointer'; confirmBtn.style.boxShadow='0 0 25px rgba(76,175,80,0.8)'; } 
         else { confirmBtn.style.background='#555'; confirmBtn.style.color='#aaa'; confirmBtn.style.cursor='not-allowed'; confirmBtn.style.boxShadow='none'; }
     };
@@ -266,16 +353,10 @@ function showArmory(ov, faction, gameInstance, onComplete) {
             });
             gameInstance.myObjs = P.objs;
 
-            // 更新全局 OBJECTS 供原版画图
-            if (typeof OBJECTS !== 'undefined') {
-                OBJECTS.length = 0;
-                P.objs.forEach(o => {
-                    const data = units.find(u => u.id === o.key);
-                    OBJECTS.push({ key: o.key, name: o.name, cells: o.base, _adj: [0,0], img: data.img });
-                });
-            }
+            // 全局 OBJECTS 已由 startHotseat 注入正确单位(含贴图路径),
+            // 此处不再重建 —— 旧代码 cells:o.base 为 undefined 会毁掉绘制
         } catch (e) { console.error(e); }
-        
+
         ov.style.display = 'none';
         onComplete();
     };
@@ -288,6 +369,8 @@ function updateAttackDock(gameInstance) {
     const me = gameInstance._hsCur(); if (!me) return;
     if (!me._usedPatterns) me._usedPatterns = new Set();
     if (!dock) { dock = document.createElement('div'); dock.id = 'attack-dock'; dock.style.cssText = 'position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:9000;display:flex;gap:20px;background:rgba(10,15,10,0.9);padding:15px 25px;border-radius:12px;border:2px solid #3498db;'; document.body.appendChild(dock); }
+    /* 一回合每列挑一个: 行动方变化时重置列使用状态(keepTurn 同一玩家不重置) */
+    if (dock.dataset.cur !== me.uid) { me._usedCols = new Set(); dock.dataset.cur = me.uid; }
     dock.innerHTML = '';
     me.objs.forEach(obj => {
         if (!obj.placed || obj.sunk() || !obj.patterns) return;
@@ -295,8 +378,9 @@ function updateAttackDock(gameInstance) {
         unitCol.innerHTML = `<div style="color:#fff;font-size:14px;font-weight:bold;">${obj.name}</div>`;
         obj.patterns.forEach((pat, idx) => {
             const btn = document.createElement('div');
-            const isUsed = me._usedPatterns.has(obj.key + '_' + idx);
-            btn.style.cssText = `padding:8px 12px;border-radius:6px;font-size:14px;cursor:${isUsed ? 'not-allowed' : 'pointer'};border:2px solid; width:100px; text-align:center; font-weight:bold;`;
+            const isUsed = me._usedPatterns.has(obj.key + '_' + idx)
+              || (me._usedCols && me._usedCols.has(obj.key));
+            btn.style.cssText = `padding:8px 12px;border-radius:6px;font-size:14px;cursor:${isUsed ? 'not-allowed' : 'pointer'};border:2px solid; width:100px; text-align:center; font-weight:bold; touch-action:none; user-select:none;`;
             btn.innerHTML = pat.name;
             if (isUsed) { btn.style.background = '#333'; btn.style.color = '#666'; btn.style.borderColor = '#444'; } 
             else {
@@ -309,37 +393,107 @@ function updateAttackDock(gameInstance) {
     });
 }
 function startAttackDrag(e, gameInstance, me, obj, pat, patIdx) {
-    e.preventDefault(); dragState = { gameInstance, me, obj, pat, patIdx, ghost: null };
+    /* 一回合每列限一次 + 沉列/未摆放列不参与(防御) */
+    if (!obj.placed || obj.sunk()) return;
+    if (me._usedCols && me._usedCols.has(obj.key)) return;
+    e.preventDefault(); dragState = { gameInstance, me, obj, pat, patIdx, ghost: null, moved: false, x0: e.clientX, y0: e.clientY };
     const ghost = document.createElement('div');
     ghost.style.cssText = `position:fixed;pointer-events:none;z-index:9999;display:grid;grid-template-columns:repeat(${pat.w}, ${g.CELL}px);grid-template-rows:repeat(${pat.h}, ${g.CELL}px);gap:1px;opacity:0.7;`;
     for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) ghost.innerHTML += `<div style="background:${pat.type === 'attack' ? 'rgba(255,50,50,0.5)' : 'rgba(50,150,255,0.5)'};border:1px solid #fff;"></div>`;
     document.body.appendChild(ghost); dragState.ghost = ghost;
-    moveAttackGhost(e); document.addEventListener('pointermove', moveAttackGhost); document.addEventListener('pointerup', dropAttack);
+    moveAttackGhost(e);
+    /* 指针捕获: 触摸/鼠标都把后续事件固定到按钮上,
+     * 防浏览器滚动手势抢占导致 pointerup 丢失(无法释放) */
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+    document.addEventListener('pointermove', moveAttackGhost); document.addEventListener('pointerup', dropAttack);
+    document.addEventListener('pointercancel', cancelAttackDrag);
+}
+function cancelAttackDrag() {
+    document.removeEventListener('pointermove', moveAttackGhost); document.removeEventListener('pointerup', dropAttack);
+    document.removeEventListener('pointercancel', cancelAttackDrag);
+    if (dragState) { if (dragState.ghost) dragState.ghost.remove();
+      while (dragState.cells && dragState.cells.length) {
+        const x = dragState.cells.pop(); if (x.remove) x.remove(); }
+      dragState = null; }
 }
 function moveAttackGhost(e) {
     if (!dragState || !dragState.ghost) return;
+    if (!dragState.moved && (Math.abs(e.clientX - dragState.x0) > 6
+        || Math.abs(e.clientY - dragState.y0) > 6)) dragState.moved = true;
     const rect = dragState.ghost.getBoundingClientRect();
     dragState.ghost.style.left = (e.clientX - rect.width / 2) + 'px'; dragState.ghost.style.top = (e.clientY - rect.height / 2) + 'px';
+    renderAttackCells(e);   // 网格半透明白格预览(类似摆放)
+}
+/* 目标海图上的半透明白格预览: 文档坐标 DOM 覆盖层, 随滚动 */
+function renderAttackCells(e) {
+    if (typeof document === 'undefined') return;
+    const ds = dragState; if (!ds) return;
+    ds.cells = ds.cells || [];
+    while (ds.cells.length) { const x = ds.cells.pop(); if (x.remove) x.remove(); }
+    const g2 = ds.gameInstance, me = ds.me;
+    const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    for (const b of (g2.hs && g2.hs.boards) || []) {
+        if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
+        const rc = b.cv.getBoundingClientRect();
+        if (e.clientX < rc.left || e.clientX > rc.right
+            || e.clientY < rc.top || e.clientY > rc.bottom) continue;
+        const cellW = rc.width / AB, cellH = rc.height / AB;
+        const centerC = Math.floor((e.clientX - rc.left) / cellW);
+        const centerR = Math.floor((e.clientY - rc.top) / cellH);
+        const sx = window.scrollX || 0, sy = window.scrollY || 0;
+        for (let r = 0; r < ds.pat.h; r++)
+            for (let c = 0; c < ds.pat.w; c++) {
+                const nr = centerR - Math.floor(ds.pat.h / 2) + r;
+                const nc = centerC - Math.floor(ds.pat.w / 2) + c;
+                if (nr < 0 || nr >= AB || nc < 0 || nc >= AB) continue;
+                const d = document.createElement('div');
+                d.style.cssText = 'position:absolute;pointer-events:'
+                  + 'none;z-index:424;background:rgba(255,255,255,.45);'
+                  + 'border:1px solid rgba(255,255,255,.7);left:'
+                  + Math.round(rc.left + nc * cellW + sx) + 'px;top:'
+                  + Math.round(rc.top + nr * cellH + sy) + 'px;width:'
+                  + Math.round(cellW) + 'px;height:'
+                  + Math.round(cellH) + 'px;';
+                document.body.appendChild(d);
+                ds.cells.push(d);
+            }
+        break;
+    }
 }
 function dropAttack(e) {
     document.removeEventListener('pointermove', moveAttackGhost); document.removeEventListener('pointerup', dropAttack);
+    document.removeEventListener('pointercancel', cancelAttackDrag);
     if (!dragState) return; if (dragState.ghost) dragState.ghost.remove();
+    while (dragState.cells && dragState.cells.length) {
+        const x = dragState.cells.pop(); if (x.remove) x.remove(); }
     const { gameInstance, me, obj, pat, patIdx } = dragState;
-    const cv = document.elementFromPoint(e.clientX, e.clientY)?.closest('canvas');
-    if (cv && cv.dataset.uid) {
-        const targetP = gameInstance.hs.boards.find(b => b.cv === cv);
-        if (targetP && targetP.P !== me && targetP.P.alive) {
-            const rect = cv.getBoundingClientRect(); const scale = cv.width / rect.width;
-            const centerC = Math.floor((e.clientX - rect.left) * scale / g.CELL); const centerR = Math.floor((e.clientY - rect.top) * scale / g.CELL);
-            executeAreaAttack(gameInstance, me, targetP.P, centerR - Math.floor(pat.h / 2), centerC - Math.floor(pat.w / 2), pat);
-            me._usedPatterns.add(obj.key + '_' + patIdx); updateAttackDock(gameInstance);
-        }
+    /* 只允许拖放施放: 原地点击(未拖动)不开火; 列限拦截双保险 */
+    if (!dragState.moved || (me._usedCols && me._usedCols.has(obj.key))) { dragState = null; return; }
+    /* 矩形命中: 直接按各海图包围盒判定落点,
+     * 不依赖 elementFromPoint(防 ghost/遮挡导致命中失败) */
+    const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    for (const b of (gameInstance.hs && gameInstance.hs.boards) || []) {
+        if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
+        const rc = b.cv.getBoundingClientRect();
+        if (e.clientX < rc.left || e.clientX > rc.right
+            || e.clientY < rc.top || e.clientY > rc.bottom) continue;
+        const cellW = rc.width / AB;
+        const centerC = Math.floor((e.clientX - rc.left) / cellW);
+        const centerR = Math.floor((e.clientY - rc.top) / (rc.height / AB));
+        executeAreaAttack(gameInstance, me, b.P, centerR - Math.floor(pat.h / 2), centerC - Math.floor(pat.w / 2), pat, obj);
+        me._usedPatterns.add(obj.key + '_' + patIdx);
+        if (!me._usedCols) me._usedCols = new Set();
+        me._usedCols.add(obj.key);   // 一回合每列限一次
+        updateAttackDock(gameInstance);
+        break;
     }
     dragState = null;
 }
-function executeAreaAttack(gameInstance, me, P, startR, startC, pat) {
+function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
+    const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    if (obj && me._usedCols && me._usedCols.has(obj.key)) return;   // 函数内拦截: 该列本回合已用
     gameInstance.busy = true; let delay = 0, hitCount = 0, reconFound = false; const targets = [];
-    for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) { const nr = startR + r, nc = startC + c; if (nr >= 0 && nr < g.A_BOARD && nc >= 0 && nc < g.A_BOARD) targets.push([nr, nc]); }
+    for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) { const nr = startR + r, nc = startC + c; if (nr >= 0 && nr < AB && nc >= 0 && nc < AB) targets.push([nr, nc]); }
     targets.forEach(([nr, nc]) => {
         setTimeout(() => {
             const cellKey = nr + ',' + nc; const covers = P.objs.filter(o => o.placed && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
@@ -358,7 +512,21 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat) {
     setTimeout(() => {
         if (P.objs.every(o => !o.placed || o.sunk())) { P.alive = false; gameInstance.setStatus(me.name + ' 摧毁了 ' + P.name + '！'); } 
         else { gameInstance.setStatus(pat.type === 'recon' ? (reconFound ? '发现目标' : '未发现') : (hitCount > 0 ? '命中！' : '未命中')); }
-        gameInstance.busy = false; const keepTurn = (pat.type === 'attack' && hitCount > 0) || (pat.type === 'recon' && reconFound);
+        /* 击沉显形: 完全打出的单位登记到核心 _sunkByTarget,
+         * 由原版绘制管线把贴图画到对方海图上(按 key|坐标 去重) */
+        for (const o of P.objs)
+            if (o.placed && o.sunk())
+                gameInstance._sunkPush(P.uid, [{ key: o.key,
+                  rot: o.rot || 0, mirror: o.mirror || 0,
+                  r: o.r, c: o.c }]);
+        gameInstance.busy = false;
+        /* 回合规则: 每个可用列(摆放且未沉且带图案)都打一次才结束,
+         * 不能用的列跳过, 未命中也续行 */
+        const usableCols = me.objs.filter(o => o.placed && !o.sunk()
+          && o.patterns && o.patterns.length);
+        const allUsed = usableCols.every(o => me._usedCols
+          && me._usedCols.has(o.key));
+        const keepTurn = !allUsed;
         if (!keepTurn || !P.alive) { const next = gameInstance.hs.order[(gameInstance.hs.order.indexOf(me) + 1) % gameInstance.hs.order.length]; if (next) next._usedPatterns = new Set(); }
         gameInstance._hsAfterShot(me, keepTurn && P.alive); gameInstance._hsDrawAll();
     }, delay + 100);
