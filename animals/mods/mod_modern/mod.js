@@ -1,4 +1,4 @@
-/* ===== 现代战争模组 · 真·贴图降临版 ===== */
+ /* ===== 现代战争模组 · 大肥鱼究极雪耻版 ===== */
 (function (g) {
 'use strict';
 
@@ -7,7 +7,7 @@ g.ModEngine.registerMod('mod_modern', {
     requires: ['mode_default'],
     config: { boardSize: 20, cell: 22 },
     
-    // img 名字和你的文件名对应，引擎会自动拼接到 mods/mod_modern/img/ 下面
+    // 名字必须全小写，不带任何路径。引擎会自动去找 mods/mod_modern/img/xxx.png
     objects: [
         { name: 'A_m1', label: 'M1艾布拉姆斯', img: 'm1.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
         { name: 'A_f35', label: 'F35闪电II', img: 'f35.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] },
@@ -45,22 +45,24 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 2. 独立地形生成
+        // 2. 独立地形生成（使用 g.Core.genTerrain，避开顶层作用域报错）
         'game.startHotseat': { wrap: prev => function(n) {
             const r = prev.apply(this, arguments);
             try {
                 if (this.mode === 'hs' && this.hs && this.hs.order) {
                     for (let i = 0; i < this.hs.order.length; i++) {
-                        this.hs.order[i].terrain = g.genTerrain(); // 每个人独立地图
+                        if (g.Core && typeof g.Core.genTerrain === 'function') {
+                            this.hs.order[i].terrain = g.Core.genTerrain(); // 替换为独立地图
+                        }
                         this.hs.order[i]._armorHits = new Set();
                         this.hs.order[i]._usedPatterns = new Set();
                     }
                 }
-            } catch (e) { console.error(e); }
+            } catch (e) { console.error('独立地图生成报错:', e); }
             return r;
         } },
 
-        // 3. 军火库与数据注入
+        // 3. 军火库接管
         'game._hsHandoff': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             const ov = document.getElementById('hsOv');
@@ -75,9 +77,9 @@ g.ModEngine.registerMod('mod_modern', {
                 myBtn.onclick = () => {
                     ov.style.display = 'none';
                     injectFactionUI(ov, this, () => {
-                        origBtn.click(); // 触发原版进入 deploy
+                        origBtn.click(); // 触发原版进入 deploy 阶段
                         
-                        // 🚨 核心修复：原版不会主动刷新船坞，必须在这里强制重绘一次！
+                        // 🚨 延迟重建 DOM，让新选中的单位能正确绑定拖拽事件
                         setTimeout(() => {
                             this._buildDock();
                             this.drawAll();
@@ -89,33 +91,11 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 4. 图片缺失时的战术色块兜底（只要你的图没放错位置，就不会触发）
-        'game._drawObjImg': { wrap: prev => function(ctx, key, rot, mirror, r0, c0, alpha) {
-            const im = IMG[key];
-            if (!im || !im.complete || !im.naturalWidth) {
-                const obj = OBJECTS.find(d => d.key === key);
-                if (obj) {
-                    const cells = transformCells(obj.cells, rot, mirror);
-                    if (alpha != null) ctx.globalAlpha = alpha;
-                    ctx.fillStyle = key.includes('f35') ? '#4682b4' : (key.includes('ford') ? '#2f4f4f' : '#4a5d23');
-                    for (const [dr, dc] of cells) {
-                        ctx.fillRect((c0 + dc) * g.CELL, (r0 + dr) * g.CELL, g.CELL, g.CELL);
-                        ctx.strokeStyle = '#fff'; ctx.strokeRect((c0 + dc) * g.CELL, (r0 + dr) * g.CELL, g.CELL, g.CELL);
-                    }
-                    ctx.fillStyle = '#fff'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
-                    ctx.fillText(obj.name.substring(0,2), (c0 + 0.5) * g.CELL, (r0 + 0.5) * g.CELL);
-                    if (alpha != null) ctx.globalAlpha = 1;
-                    return;
-                }
-            }
-            return prev.apply(this, arguments); // 有图就交给原版画
-        } },
-
-        // 5. 战斗与攻击槽
+        // 4. 战斗刷新
         'game._hsBattle': { wrap: prev => function() { const r = prev.apply(this, arguments); updateAttackDock(this); return r; } },
         'game._hsAfterShot': { wrap: prev => function(me, keepTurn) { const r = prev.apply(this, arguments); updateAttackDock(this); return r; } },
 
-        // 6. 绘制标记
+        // 5. 绘制特殊符号
         'game._drawMarks': { wrap: prev => function(ctx, moves, skip) {
             for (const [key, res] of Object.entries(moves)) {
                 if (skip && skip.has(key)) continue;
@@ -273,27 +253,27 @@ function showArmory(ov, faction, gameInstance, onComplete) {
         try {
             const P = gameInstance.hs.order[gameInstance.hs.idx]; 
             
-            // 构建新的玩家 objs
-            P.objs = selectedIds.map(id => {
-                const data = units.find(u => u.id === id);
-                // 用原版类生成实例，传入 img 路径！
-                const obj = new g.AObject({
-                    key: id, name: data.name, cells: data.shape, _adj: [0,0], img: data.img
-                });
-                obj.traitsStr = data.traits;
-                obj.patterns = data.patterns;
-                obj._img = data.img;
-                return obj;
+            // 从原版现有的 AObject 实例中过滤出我们选的 6 个！
+            P.objs = P.objs.filter(o => selectedIds.includes(o.key));
+            
+            // 绑定攻击模式
+            P.objs.forEach(o => {
+                const data = units.find(u => u.id === o.key);
+                if (data) {
+                    o.traitsStr = data.traits;
+                    o.patterns = data.patterns;
+                }
             });
             gameInstance.myObjs = P.objs;
 
-            // 更新全局 OBJECTS 供原版底层使用
-            OBJECTS.length = 0;
-            P.objs.forEach(o => {
-                OBJECTS.push({
-                    key: o.key, name: o.name, cells: o.base, _adj: [0,0], img: o._img
+            // 更新全局 OBJECTS 供原版画图
+            if (typeof OBJECTS !== 'undefined') {
+                OBJECTS.length = 0;
+                P.objs.forEach(o => {
+                    const data = units.find(u => u.id === o.key);
+                    OBJECTS.push({ key: o.key, name: o.name, cells: o.base, _adj: [0,0], img: data.img });
                 });
-            });
+            }
         } catch (e) { console.error(e); }
         
         ov.style.display = 'none';
