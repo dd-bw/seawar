@@ -94,6 +94,52 @@ g.ModEngine.registerMod('mode_default', {
             } catch (e) { /* 演出层异常不影响对局 */ }
             return r;
         } },
+
+        /* 覆盖核心 _crownFly: 🏆 从屏幕中央巨大淡入,
+         * 然后飞到赢家名条上方落位常驻 —— 全程文档坐标
+         * absolute, 随界面滚动而滚动; 退出对战由核心
+         * _backToMenu 的全局 .winTrophy 清理收走 */
+        'game._crownFly': function (winnerUid) {
+            if (typeof document === 'undefined') return;
+            const t = this._winnerPlate(winnerUid);
+            if (!t) return;
+            const m = t.parentElement || t;
+            if (m.querySelector('.winTrophy')) return;
+            const sx = (typeof window !== 'undefined'
+              ? window.scrollX : 0);
+            const sy = (typeof window !== 'undefined'
+              ? window.scrollY : 0);
+            const iw = (typeof window !== 'undefined'
+              && window.innerWidth) || 800;
+            const ih = (typeof window !== 'undefined'
+              && window.innerHeight) || 600;
+            const c = document.createElement('span');
+            c.className = 'winTrophy';
+            c.textContent = '\uD83C\uDFC6';   // 🏆
+            c.style.cssText = 'position:absolute;z-index:60;'
+              + 'pointer-events:none;line-height:1;font-size:170px;'
+              + 'opacity:0;left:' + Math.round(sx + iw / 2) + 'px;top:'
+              + Math.round(sy + ih / 2) + 'px;'
+              + 'transform:translate(-50%,-50%) scale(.3);'
+              + 'transition:opacity .55s ease, transform .55s ease;';
+            document.body.appendChild(c);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                c.style.opacity = '1';
+                c.style.transform = 'translate(-50%,-50%) scale(1)';
+            }));
+            setTimeout(() => {
+                if (!c.isConnected) return;
+                const rc = t.getBoundingClientRect();
+                const tx = sx + rc.left + rc.width / 2;   // 名条中心
+                const ty = sy + rc.top - 34;              // 名条上沿外
+                c.style.transition = 'left .7s cubic-bezier(.3,.7,.3,1),'
+                  + 'top .7s cubic-bezier(.3,.7,.3,1),'
+                  + 'font-size .7s ease;';
+                c.style.left = Math.round(tx) + 'px';
+                c.style.top = Math.round(ty) + 'px';
+                c.style.fontSize = '44px';
+            }, 650);
+        },
     },
 });
 })(typeof window !== 'undefined' ? window : global);

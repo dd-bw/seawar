@@ -254,16 +254,21 @@ g.ModEngine.registerMod('skill_mod', {
             return prev.apply(this, arguments);
         } },
 
-        /* ---- AI 回合: 能量+技能策略(结束回合=玩家回合) ---- */
+        /* ---- AI 回合: 能量+技能策略(结束回合=玩家回合) ----
+         * 技能对局下完全接管默认模组 AI —— 异常也不再回退
+         * 原实现(防默认普通炮混入), 安全降级为交回合 */
         'game._aiTurn': { wrap: prev => function () {
             try {
                 if (this._skillOn && this._skillOn()
-                    && this.phase === 'battle') {
-                    if (this._aiEnergy == null) this._aiEnergy = 10;
-                    this._aiSkillStep();
-                    return;
-                }
-            } catch (e) { /* 异常退回原实现 */ }
+                && this.phase === 'battle') {
+                this._aiSkillStep();
+                return;
+            }
+            } catch (e) {
+                /* 技能对局内不回退默认 AI: 安全交回合 */
+                try { this._endAITurn(); } catch (e2) {}
+                return;
+            }
             return prev.apply(this, arguments);
         } },
 
@@ -634,7 +639,7 @@ g.ModEngine.registerMod('skill_mod', {
             } else if (this.mode === 'ai') {
                 if (!this.myTurn || this.busy) return;
                 this.myTurn = false;
-                this._addEnergy('ai', 1);      // 每回合回复一点
+                this._addEnergy('ai', 3);      // 每回合回复三点(与玩家一致)
                 this._aim = null;
                 this._syncSkillUI();
                 this._scheduleAI(600);
@@ -642,13 +647,16 @@ g.ModEngine.registerMod('skill_mod', {
         },
         'game._aiSkillStep': function () {
             if (this.phase !== 'battle') return;
+            if (this.myTurn) return;   // 回合已归玩家: 定时回调不再行动
+            if (this._aiLoop) return;  // 已有技能链在飞: 只等链尾调度,
+                                       // 防 _scheduleAI 双链互踩致停摆
             if (this._allSunk && this._allSunk()) {
                 this._endGame('你的物体全部被击沉…', 'ai');
                 return;
             }
             let sk = null;
             for (const name of NAMES)
-                if (this._aiEnergy >= SKILLS[name].cost) {
+                if (this._energyOf('ai') >= SKILLS[name].cost) {
                     sk = name; break;
                 }
             if (!sk) { this._endAITurn(); return; }
@@ -657,22 +665,27 @@ g.ModEngine.registerMod('skill_mod', {
             if (!mv) mv = this.ai.choose();
             if (!mv) { this._endAITurn(); return; }
             let [r, c] = mv;
-            if (this.myMoves[r + ',' + c]) {
+            /* AI 的攻击记录在 enemyMoves(核心 _aiResolve 写入仓),
+             * 误用 myMoves 会导致已打格重复登记、标记被覆盖 */
+            if (this.myMoves[r + ',' + c]
+                || this.enemyMoves[r + ',' + c]) {
                 let alt = null;
                 for (let t = 0; t < 500 && !alt; t++) {
                     const rr = Math.floor(Math.random() * 15);
                     const cc = Math.floor(Math.random() * 15);
-                    if (!this.myMoves[rr + ',' + cc]) alt = [rr, cc];
+                    if (!this.myMoves[rr + ',' + cc]
+                        && !this.enemyMoves[rr + ',' + cc]) alt = [rr, cc];
                 }
                 if (!alt) { this._endAITurn(); return; }
                 [r, c] = alt;
             }
-            this._aiEnergy -= SKILLS[sk].cost;
             const cells = SKILLS[sk].cells
               .map(([dr, dc]) => [r + dr, c + dc])
               .filter(([rr, cc]) => rr >= 0 && rr < 15 && cc >= 0
-                && cc < 15 && !this.myMoves[rr + ',' + cc]);
+                && cc < 15 && !this.myMoves[rr + ',' + cc]
+                && !this.enemyMoves[rr + ',' + cc]);
             if (!cells.length) { this._aiSkillStep(); return; }
+            this._addEnergy('ai', -SKILLS[sk].cost);   // 有可打格才扣费(与能量条同一存储)
             this._aiLoop = true;
             this._skillFiring = false;
             let landed = 0, flying = 0;
@@ -701,22 +714,26 @@ g.ModEngine.registerMod('skill_mod', {
                               'ai');
                             return;
                         }
-                        const before = this.myMoves[rr + ',' + cc];
-                        this._aiResolve(rr, cc);
-                        this.drawAll();
-                        this._skillBoom(this.mineC, rr, cc);
-                        if (before === undefined
-                            && this.myMoves[rr + ',' + cc] === 'miss') {
-                            flying++;
-                            this._flyMissParticle(this.mineC, rr, cc,
-                              'me', () => { flying--; done2(); });
+                        const key2 = rr + ',' + cc;
+                        const before = this.enemyMoves[key2];
+                        if (before === undefined) {
+                            this._aiResolve(rr, cc);
+                            this.drawAll();
+                            this._skillBoom(this.mineC, rr, cc);
+                            if (this.enemyMoves[key2] === 'miss') {
+                                flying++;
+                                this._flyMissParticle(this.mineC, rr, cc,
+                                  'me', () => { flying--; done2(); });
+                            }
+                        } else {
+                            /* 已结算格重复落地: 不重复登记(防标记被覆盖) */
+                            this.drawAll();
+                            this._skillBoom(this.mineC, rr, cc);
                         }
                         landed++; done2();
                     };
-                    if (this._shellAnim)
-                        this._shellAnim(this.mineC, rr, cc, 'attack',
-                          () => {});
-                    /* 炮弹从 AI 海图中心起飞(自绘弹道, 落地即结算) */
+                    /* 炮弹从 AI 海图中心起飞(自绘弹道, 落地即结算);
+                     * 不再调用标准版 _shellAnim —— 否则双动画重叠 */
                     this._skillShell(this._enemyCanvas('ai'), this.mineC,
                       rr, cc, land);
                 }, i2 * 110);
