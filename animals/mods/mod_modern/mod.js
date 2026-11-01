@@ -1,4 +1,4 @@
-/* ===== 现代战争模组 · 顺应天命版 ===== */
+/* ===== 现代战争模组 · 豪华 UI + 完美物理引擎版 ===== */
 (function (g) {
 'use strict';
 
@@ -7,7 +7,7 @@ g.ModEngine.registerMod('mod_modern', {
     requires: ['mode_default'],
     config: { boardSize: 20, cell: 22 },
     
-    // 在底层注册，这样底层的 loadImgs 能自动帮我们加载图
+    // 这里写好了 img 路径，只要把文件传进 mods/mod_modern/img/ 就能显示
     objects: [
         { name: 'A_m1', label: 'M1艾布拉姆斯', img: 'img/m1.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
         { name: 'A_f35', label: 'F35闪电II', img: 'img/f35.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] },
@@ -30,7 +30,7 @@ g.ModEngine.registerMod('mod_modern', {
     },
 
     patches: {
-        // 1. 大厅接管
+        // 1. 接管大厅
         'game._bindUI': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
             setTimeout(() => { try { createModernLobby(); } catch (e) {} }, 100);
@@ -45,23 +45,38 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 2. 完美拦截原版交接逻辑：只劫持按钮，让原版去执行部署
+        // 2. 完美拦截交接逻辑
         'game._hsHandoff': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             const ov = document.getElementById('hsOv');
             if (!ov) return r;
             const origBtn = ov.querySelector('button'); 
             if (origBtn) {
-                origBtn.style.display = 'none'; // 藏起来，保留它的事件
+                origBtn.style.display = 'none'; // 藏起原版，保留事件
                 const myBtn = document.createElement('button');
-                myBtn.textContent = '我是' + this.hs.order[this.hs.idx].name + '，选择装备';
+                myBtn.textContent = '我是' + this.hs.order[this.hs.idx].name + '，开始部署';
                 myBtn.style.cssText = 'font-size:16px;padding:10px 22px;margin-top:10px;cursor:pointer;background:#4CAF50;color:#fff;border:none;border-radius:6px;';
                 
                 myBtn.onclick = () => {
                     ov.style.display = 'none';
                     injectFactionUI(ov, this, () => {
-                        // 玩家选完后，原版逻辑将接管一切
-                        origBtn.click();
+                        // 选完装备后，篡改底层并触发原版
+                        const P = this.hs.order[this.hs.idx];
+                        
+                        // 🚨 将底层 OBJECTS 替换为玩家选的 6 个！
+                        g.OBJECTS.length = 0;
+                        P.objs.forEach(o => {
+                            g.OBJECTS.push({ key: o.key, name: o.name, cells: o.base, _adj: o._adj || [0,0], img: o._img || ('img/' + o.key.toLowerCase() + '.png') });
+                        });
+
+                        this.myObjs = P.objs;
+                        origBtn.click(); // 触发原版状态机
+                        
+                        // 🚨 强行让船坞重绘这 6 个装备
+                        setTimeout(() => {
+                            this._buildDock();
+                            this.drawAll();
+                        }, 50);
                     });
                 };
                 ov.appendChild(myBtn);
@@ -69,7 +84,7 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 3. 视觉保底：如果图片找不到，画军用色块和名字
+        // 3. 图片缺失兜底色块
         'game._drawObjImg': { wrap: prev => function(ctx, key, rot, mirror, r0, c0, alpha) {
             const im = IMG[key];
             if (!im || !im.complete || !im.naturalWidth) {
@@ -77,7 +92,7 @@ g.ModEngine.registerMod('mod_modern', {
                 if (obj) {
                     const cells = transformCells(obj.cells, rot, mirror);
                     if (alpha != null) ctx.globalAlpha = alpha;
-                    ctx.fillStyle = '#4a5d23';
+                    ctx.fillStyle = key.includes('f35') ? '#4682b4' : (key.includes('ford') ? '#2f4f4f' : '#4a5d23');
                     for (const [dr, dc] of cells) {
                         ctx.fillRect((c0 + dc) * g.CELL, (r0 + dr) * g.CELL, g.CELL, g.CELL);
                         ctx.strokeStyle = '#fff'; ctx.strokeRect((c0 + dc) * g.CELL, (r0 + dr) * g.CELL, g.CELL, g.CELL);
@@ -91,7 +106,7 @@ g.ModEngine.registerMod('mod_modern', {
             return prev.apply(this, arguments);
         } },
 
-        // 4. 战斗与攻击栏
+        // 4. 战斗刷新
         'game._hsBattle': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             updateAttackDock(this);
@@ -103,7 +118,7 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 5. 放大标记
+        // 5. 放大圈叉
         'game._drawMarks': { wrap: prev => function(ctx, moves, skip) {
             for (const [key, res] of Object.entries(moves)) {
                 if (skip && skip.has(key)) continue;
@@ -134,12 +149,12 @@ g.ModEngine.registerMod('mod_modern', {
 
 const ARMORY_DATA = {
     A: [
-        { id: 'A_m1', name: 'M1艾布拉姆斯', traits: '重甲III', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ] },
-        { id: 'A_f35', name: 'F35闪电II', traits: '隐身IV', patterns: [ { name: '2x4伤害', type: 'attack', w: 4, h: 2 }, { name: '4x4侦查', type: 'recon', w: 4, h: 4 } ] },
-        { id: 'A_ford', name: '福特级航母', traits: '重甲II，破甲I', patterns: [ { name: '2x6伤害', type: 'attack', w: 6, h: 2 }, { name: '3x4伤害', type: 'attack', w: 4, h: 3 } ] },
-        { id: 'A_bradley', name: '布雷德利战车', traits: '无', patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 }, { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ] },
-        { id: 'A_m109', name: 'M109帕拉丁', traits: '破甲II', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ] },
-        { id: 'A_a10', name: 'A10疣猪', traits: '破甲II', patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 }, { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ] }
+        { id: 'A_m1', name: 'M1艾布拉姆斯', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '重甲III', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], desc: '主战坦克。' },
+        { id: 'A_f35', name: 'F35闪电II', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '隐身IV', patterns: [ { name: '2x4伤害', type: 'attack', w: 4, h: 2 }, { name: '4x4侦查', type: 'recon', w: 4, h: 4 } ], desc: '隐身战机。' },
+        { id: 'A_ford', name: '福特级航母', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]], traits: '重甲II，破甲I', patterns: [ { name: '2x6伤害', type: 'attack', w: 6, h: 2 }, { name: '3x4伤害', type: 'attack', w: 4, h: 3 } ], desc: '航母。' },
+        { id: 'A_bradley', name: '布雷德利战车', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '无', patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 }, { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ], desc: '战车。' },
+        { id: 'A_m109', name: 'M109帕拉丁', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]], traits: '破甲II', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], desc: '榴弹炮。' },
+        { id: 'A_a10', name: 'A10疣猪', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '破甲II', patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 }, { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ], desc: '攻击机。' }
     ]
 };
 
@@ -151,13 +166,17 @@ function createModernLobby() {
     lobby.id = 'modern-lobby';
     lobby.style.cssText = 'position:fixed;inset:0;z-index:850;background:#1a1e1a;color:#d4d4d4;display:flex;flex-direction:column;align-items:center;justify-content:center;'; 
     lobby.innerHTML = `
-        <div style="text-align:center;margin-bottom:50px;"><h1 style="color:#4CAF50;font-size:48px;margin:0;">现代战争</h1></div>
-        <div style="display:flex;background:#2a2e2a;padding:20px 40px;border-radius:12px;margin-bottom:40px;">
-            <button id="mwDec" style="width:50px;height:50px;font-size:28px;background:transparent;color:#4CAF50;border:2px solid #4CAF50;cursor:pointer;">-</button>
+        <div style="text-align:center;margin-bottom:50px;"><h1 style="color:#4CAF50;letter-spacing:4px;font-size:48px;margin:0;">现代战争</h1></div>
+        <div style="display:flex;align-items:center;background:#2a2e2a;padding:20px 40px;border-radius:12px;border:2px solid #4CAF50;margin-bottom:40px;">
+            <span style="font-size:20px;color:#ccc;margin-right:20px;">参战人数：</span>
+            <button id="mwDec" style="width:50px;height:50px;font-size:28px;background:transparent;color:#4CAF50;border:2px solid #4CAF50;border-radius:6px;cursor:pointer;">-</button>
             <span id="mw-count" style="width:80px;text-align:center;font-size:32px;color:#fff;">2</span>
-            <button id="mwInc" style="width:50px;height:50px;font-size:28px;background:transparent;color:#4CAF50;border:2px solid #4CAF50;cursor:pointer;">+</button>
+            <button id="mwInc" style="width:50px;height:50px;font-size:28px;background:transparent;color:#4CAF50;border:2px solid #4CAF50;border-radius:6px;cursor:pointer;">+</button>
         </div>
-        <button id="mwStart" style="padding:20px 80px;font-size:28px;background:#4CAF50;color:#1a1e1a;border:none;border-radius:12px;cursor:pointer;margin-bottom:20px;">开始轮战</button>
+        <button id="mwStart" style="padding:20px 80px;font-size:28px;background:#4CAF50;color:#1a1e1a;border:none;border-radius:12px;cursor:pointer;margin-bottom:20px;box-shadow:0 6px 20px rgba(76,175,80,.5);">开始轮战</button>
+        
+        <!-- 🚨 模组管理器按钮强势回归 -->
+        <button onclick="if(window.game) window.game._openMods()" style="padding:10px 30px;font-size:16px;background:#26303e;color:#9ab;border:1px solid #456;border-radius:6px;cursor:pointer;">模组管理器</button>
     `;
     document.body.appendChild(lobby);
     let playerCount = 2;
@@ -168,9 +187,12 @@ function createModernLobby() {
 }
 
 function injectFactionUI(ov, gameInstance, onComplete) {
-    ov.innerHTML = ''; ov.style.display = 'flex';
-    const facDiv = document.createElement('div');
-    facDiv.innerHTML = `<h2>请选择阵营</h2><button class="fac-btn" style="padding:10px;">阵营 A</button>`;
+    ov.innerHTML = ''; ov.style.display = 'flex'; ov.style.zIndex = '850'; 
+    const facDiv = document.createElement('div'); facDiv.style.cssText = 'display:flex;flex-direction:column;align-items:center;';
+    facDiv.innerHTML = `<h2 style="color:#3498db;font-size:32px;margin-bottom:30px;">请选择阵营</h2>
+        <div style="display:flex;gap:30px;">
+            <button class="fac-btn" style="padding:20px 50px;font-size:24px;background:transparent;color:#fff;border:3px solid #4CAF50;border-radius:12px;cursor:pointer;">阵营 A</button>
+        </div>`;
     ov.appendChild(facDiv);
     facDiv.querySelector('.fac-btn').onclick = () => { facDiv.style.display = 'none'; showArmory(ov, 'A', gameInstance, onComplete); };
 }
@@ -179,60 +201,114 @@ function showArmory(ov, faction, gameInstance, onComplete) {
     let selectedIds = [];
     const units = ARMORY_DATA[faction] || [];
     const armoryDiv = document.createElement('div');
-    armoryDiv.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;padding:30px;box-sizing:border-box;';
+    armoryDiv.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;background:#1a1e1a;padding:30px;box-sizing:border-box;';
+    
+    // 🚨 豪华版 UI 回归！
     armoryDiv.innerHTML = `
-        <h2 style="color:#e67e22;font-size:36px;">军火库 (已选: <span id="arm-count">0</span>/6)</h2>
-        <div id="gridArea" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(200px, 1fr));gap:20px;margin-top:20px;"></div>
-        <div style="margin-top:30px;text-align:center;"><button id="confirm-armory" style="padding:20px;font-size:24px;background:#555;color:#aaa;border:none;border-radius:12px;cursor:not-allowed;">确认部署</button></div>
+        <div style="display:flex;justify-content:space-between;margin-bottom:20px;">
+            <h2 style="color:#e67e22;margin:0;font-size:36px;">军火库</h2>
+            <div style="color:#ccc;font-size:22px;">已选: <span id="arm-count" style="color:#4CAF50;font-size:30px;">0</span>/6</div>
+        </div>
+        <div style="display:flex;flex:1;gap:30px;min-height:0;">
+            <div id="gridArea" style="flex:1;background:#222;border-radius:12px;padding:30px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill, minmax(220px, 1fr));gap:30px;align-content:start;"></div>
+            <div style="width:360px;background:#222;border-radius:12px;padding:20px;display:flex;flex-direction:column;">
+                <h3 style="color:#3498db;text-align:center;font-size:26px;margin-top:0;">已选装备</h3>
+                <div id="selected-list" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:15px;"></div>
+            </div>
+        </div>
+        <div style="margin-top:20px;text-align:center;"><button id="confirm-armory" style="padding:20px 100px;font-size:28px;background:#555;color:#aaa;border:none;border-radius:12px;cursor:not-allowed;transition:all 0.2s;">确认部署</button></div>
     `;
     ov.appendChild(armoryDiv);
-    
+
     const gridArea = armoryDiv.querySelector('#gridArea');
+    const listDiv = armoryDiv.querySelector('#selected-list');
     const confirmBtn = armoryDiv.querySelector('#confirm-armory');
-    
-    units.forEach(u => {
-        const card = document.createElement('div');
-        card.style.cssText = 'background:#111;border:3px solid #444;padding:20px;border-radius:12px;cursor:pointer;text-align:center;';
-        card.innerHTML = `<div style="font-size:20px;color:#fff;">${u.name}</div><div style="color:#e67e22;">${u.traits}</div>`;
-        card.onclick = () => {
-            const id = u.id;
-            if (selectedIds.includes(id)) {
-                selectedIds = selectedIds.filter(x => x !== id);
-                card.style.borderColor = '#444'; card.style.background = '#111';
-            } else {
-                if (selectedIds.length >= 6) return alert("最多6个");
-                selectedIds.push(id);
-                card.style.borderColor = '#4CAF50'; card.style.background = '#1e2f1e';
-            }
-            armoryDiv.querySelector('#arm-count').textContent = selectedIds.length;
-            if (selectedIds.length === 6) { confirmBtn.style.background='#4CAF50'; confirmBtn.style.color='#fff'; confirmBtn.style.cursor='pointer'; } 
-            else { confirmBtn.style.background='#555'; confirmBtn.style.color='#aaa'; confirmBtn.style.cursor='not-allowed'; }
-        };
-        gridArea.appendChild(card);
-    });
+
+    const render = () => {
+        gridArea.innerHTML = '';
+        units.forEach(u => {
+            const isSelected = selectedIds.includes(u.id);
+            const card = document.createElement('div');
+            card.style.cssText = `background:${isSelected ? '#1e2f1e' : '#111'};border:3px solid ${isSelected ? '#4CAF50' : '#444'};padding:20px;border-radius:12px;cursor:pointer;text-align:center;position:relative;transition:all 0.2s;`;
+            
+            // 绘制造型预览
+            let maxR=0,maxC=0; u.shape.forEach(([r,c])=>{maxR=Math.max(maxR,r);maxC=Math.max(maxC,c);});
+            let shapeHTML = `<div style="position:relative;width:${(maxC+1)*16}px;height:${(maxR+1)*16}px;margin:15px auto;">`;
+            u.shape.forEach(([r,c])=>{shapeHTML+=`<div style="position:absolute;left:${c*16}px;top:${r*16}px;width:14px;height:14px;background:${isSelected?'#4CAF50':'#888'};border-radius:3px;"></div>`;});
+            shapeHTML += `</div>`;
+
+            card.innerHTML = `
+                <div style="font-weight:bold;font-size:24px;color:#fff;margin-bottom:5px;">${u.name}</div>
+                ${shapeHTML}
+                <div style="font-size:18px;color:#e67e22;font-weight:bold;margin-top:8px;">${u.traits}</div>
+                <div style="font-size:16px;color:#3498db;margin-top:5px;">${u.patterns.map(p=>p.name).join(' / ')}</div>
+            `;
+            
+            // 悬停显示详情
+            let hoverTimer = null;
+            const tooltip = document.createElement('div');
+            tooltip.style.cssText = 'display:none;position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:15px;background:rgba(0,0,0,0.95);border:2px solid #4CAF50;color:#ccc;padding:20px;border-radius:8px;width:320px;font-size:18px;text-align:left;white-space:pre-wrap;z-index:10000;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,0.8);';
+            tooltip.innerHTML = `<b style="color:#fff;font-size:22px;">${u.name} 属性详情：</b><br><br>${u.desc}`;
+            card.appendChild(tooltip);
+            card.onmouseenter = () => { hoverTimer = setTimeout(() => { tooltip.style.display = 'block'; }, 500); };
+            card.onmouseleave = () => { clearTimeout(hoverTimer); tooltip.style.display = 'none'; };
+
+            card.onclick = () => {
+                if (selectedIds.includes(u.id)) { selectedIds = selectedIds.filter(id => id !== u.id); } 
+                else { if (selectedIds.length >= 6) return alert("最多6个"); selectedIds.push(u.id); }
+                render();
+            };
+            gridArea.appendChild(card);
+        });
+
+        listDiv.innerHTML = '';
+        selectedIds.forEach(id => {
+            const u = units.find(x => x.id === id);
+            const item = document.createElement('div');
+            item.style.cssText = 'background:#333;padding:15px;border-radius:8px;display:flex;justify-content:space-between;border-left:8px solid #4CAF50;';
+            item.innerHTML = `<span style="color:#fff;font-size:20px;font-weight:bold;">${u.name}</span><span style="color:#e74c3c;cursor:pointer;font-size:28px;">×</span>`;
+            item.querySelector('span:last-child').onclick = () => { selectedIds = selectedIds.filter(x => x !== id); render(); };
+            listDiv.appendChild(item);
+        });
+
+        armoryDiv.querySelector('#arm-count').textContent = selectedIds.length;
+        if (selectedIds.length === 6) { confirmBtn.style.background='#4CAF50'; confirmBtn.style.color='#fff'; confirmBtn.style.cursor='pointer'; confirmBtn.style.boxShadow='0 0 25px rgba(76,175,80,0.8)'; } 
+        else { confirmBtn.style.background='#555'; confirmBtn.style.color='#aaa'; confirmBtn.style.cursor='not-allowed'; confirmBtn.style.boxShadow='none'; }
+    };
+
+    render();
 
     confirmBtn.onclick = () => {
         if (selectedIds.length !== 6) return;
-        
-        // 【核心修复】直接将玩家未选中的从 P.objs 中踢出去，并挂载属性
-        // 这样原版在 _buildDock 时，读到的就是完美的 6 个！
-        const P = gameInstance.hs.order[gameInstance.hs.idx];
-        P.objs = P.objs.filter(o => selectedIds.includes(o.key));
-        
-        P.objs.forEach(o => {
-            const data = units.find(u => u.id === o.key);
-            if (data) {
-                o.traitsStr = data.traits;
-                o.patterns = data.patterns;
-            }
-        });
-        
-        // 状态同步完毕，交还给原版状态机！
-        onComplete();
+        try {
+            const P = gameInstance.hs.order[gameInstance.hs.idx]; 
+            // 1. 过滤玩家池
+            P.objs = P.objs.filter(o => selectedIds.includes(o.key));
+            
+            // 2. 挂载词条、攻击模式、贴图数据
+            P.objs.forEach(o => {
+                const data = units.find(u => u.id === o.key);
+                if (data) {
+                    o.traitsStr = data.traits;
+                    o.patterns = data.patterns;
+                    o._img = data.img; // 保存备用
+                }
+            });
+            gameInstance.myObjs = P.objs;
+
+            // 3. 篡改底层 OBJECTS，让原版船坞重绘时能画出这些
+            g.OBJECTS.length = 0;
+            P.objs.forEach(o => {
+                g.OBJECTS.push({ key: o.key, name: o.name, cells: o.base, _adj: o._adj || [0,0], img: o._img });
+            });
+
+        } catch (e) { console.error(e); }
+        ov.style.display = 'none';
+        onComplete(); 
     };
 }
 
-// 攻击逻辑
+// ================= 拖拽攻击逻辑 =================
 let dragState = null;
 function updateAttackDock(gameInstance) {
     let dock = document.getElementById('attack-dock');
