@@ -566,9 +566,13 @@ function managerUI(onApply) {
         row.appendChild(icon(id, 44));
         const info = document.createElement('div');
         info.style.cssText = 'flex:1;min-width:0;';
+        const reqName = rid => {
+            const rd = global.MODS_REG && global.MODS_REG[rid];
+            return (rd && rd.meta && rd.meta.name) || rid;
+        };
         const req = (def.requires || []).length
             ? ' <span style="color:#c96;font-size:11px">[需前置: '
-                + def.requires.join(', ') + ']</span>' : '';
+                + def.requires.map(reqName).join(', ') + ']</span>' : '';
         info.innerHTML = '<b>' + (def.meta && def.meta.name || id) + '</b>' + req
             + '<div style="font-size:12px;color:#9ab;white-space:normal">'
             + (def.meta && def.meta.desc || '') + '</div>';
