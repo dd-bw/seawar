@@ -1,4 +1,4 @@
-/* ===== 现代战争模组 · 顺应天命纯净版 ===== */
+/* ===== 现代战争模组 · 真·贴图降临版 ===== */
 (function (g) {
 'use strict';
 
@@ -7,14 +7,14 @@ g.ModEngine.registerMod('mod_modern', {
     requires: ['mode_default'],
     config: { boardSize: 20, cell: 22 },
     
-    // 🚨 引擎启动时会自动把这些塞进全局 OBJECTS，原版自动就能认识它们
+    // img 名字和你的文件名对应，引擎会自动拼接到 mods/mod_modern/img/ 下面
     objects: [
-        { name: 'A_m1', label: 'M1艾布拉姆斯', img: 'img/m1.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
-        { name: 'A_f35', label: 'F35闪电II', img: 'img/f35.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] },
-        { name: 'A_ford', label: '福特级航母', img: 'img/ford.png', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]], adj: [0,0] },
-        { name: 'A_bradley', label: '布雷德利战车', img: 'img/bradley.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
-        { name: 'A_m109', label: 'M109帕拉丁', img: 'img/m109.png', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]], adj: [0,0] },
-        { name: 'A_a10', label: 'A10疣猪', img: 'img/a10.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] }
+        { name: 'A_m1', label: 'M1艾布拉姆斯', img: 'm1.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
+        { name: 'A_f35', label: 'F35闪电II', img: 'f35.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] },
+        { name: 'A_ford', label: '福特级航母', img: 'ford.png', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]], adj: [0,0] },
+        { name: 'A_bradley', label: '布雷德利战车', img: 'bradley.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], adj: [0,0] },
+        { name: 'A_m109', label: 'M109帕拉丁', img: 'm109.png', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]], adj: [0,0] },
+        { name: 'A_a10', label: 'A10疣猪', img: 'a10.png', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], adj: [0,0] }
     ],
 
     rules: {
@@ -30,7 +30,7 @@ g.ModEngine.registerMod('mod_modern', {
     },
 
     patches: {
-        // 1. 接管大厅
+        // 1. 大厅接管
         'game._bindUI': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
             setTimeout(() => { try { createModernLobby(); } catch (e) {} }, 100);
@@ -45,14 +45,29 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 2. 军火库弹窗：绝不干预底层的状态切换
+        // 2. 独立地形生成
+        'game.startHotseat': { wrap: prev => function(n) {
+            const r = prev.apply(this, arguments);
+            try {
+                if (this.mode === 'hs' && this.hs && this.hs.order) {
+                    for (let i = 0; i < this.hs.order.length; i++) {
+                        this.hs.order[i].terrain = g.genTerrain(); // 每个人独立地图
+                        this.hs.order[i]._armorHits = new Set();
+                        this.hs.order[i]._usedPatterns = new Set();
+                    }
+                }
+            } catch (e) { console.error(e); }
+            return r;
+        } },
+
+        // 3. 军火库与数据注入
         'game._hsHandoff': { wrap: prev => function() {
             const r = prev.apply(this, arguments);
             const ov = document.getElementById('hsOv');
             if (!ov) return r;
             const origBtn = ov.querySelector('button'); 
             if (origBtn) {
-                origBtn.style.display = 'none';
+                origBtn.style.display = 'none'; 
                 const myBtn = document.createElement('button');
                 myBtn.textContent = '我是' + this.hs.order[this.hs.idx].name + '，选择装备';
                 myBtn.style.cssText = 'font-size:16px;padding:10px 22px;margin-top:10px;cursor:pointer;background:#4CAF50;color:#fff;border:none;border-radius:6px;z-index:901;position:relative;';
@@ -60,8 +75,13 @@ g.ModEngine.registerMod('mod_modern', {
                 myBtn.onclick = () => {
                     ov.style.display = 'none';
                     injectFactionUI(ov, this, () => {
-                        // 🚨 选完了，直接触发原版按钮，原版会自动重绘底部船坞和绑定拖拽
-                        origBtn.click();
+                        origBtn.click(); // 触发原版进入 deploy
+                        
+                        // 🚨 核心修复：原版不会主动刷新船坞，必须在这里强制重绘一次！
+                        setTimeout(() => {
+                            this._buildDock();
+                            this.drawAll();
+                        }, 50);
                     });
                 };
                 ov.appendChild(myBtn);
@@ -69,11 +89,33 @@ g.ModEngine.registerMod('mod_modern', {
             return r;
         } },
 
-        // 3. 战斗阶段刷新
+        // 4. 图片缺失时的战术色块兜底（只要你的图没放错位置，就不会触发）
+        'game._drawObjImg': { wrap: prev => function(ctx, key, rot, mirror, r0, c0, alpha) {
+            const im = IMG[key];
+            if (!im || !im.complete || !im.naturalWidth) {
+                const obj = OBJECTS.find(d => d.key === key);
+                if (obj) {
+                    const cells = transformCells(obj.cells, rot, mirror);
+                    if (alpha != null) ctx.globalAlpha = alpha;
+                    ctx.fillStyle = key.includes('f35') ? '#4682b4' : (key.includes('ford') ? '#2f4f4f' : '#4a5d23');
+                    for (const [dr, dc] of cells) {
+                        ctx.fillRect((c0 + dc) * g.CELL, (r0 + dr) * g.CELL, g.CELL, g.CELL);
+                        ctx.strokeStyle = '#fff'; ctx.strokeRect((c0 + dc) * g.CELL, (r0 + dr) * g.CELL, g.CELL, g.CELL);
+                    }
+                    ctx.fillStyle = '#fff'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+                    ctx.fillText(obj.name.substring(0,2), (c0 + 0.5) * g.CELL, (r0 + 0.5) * g.CELL);
+                    if (alpha != null) ctx.globalAlpha = 1;
+                    return;
+                }
+            }
+            return prev.apply(this, arguments); // 有图就交给原版画
+        } },
+
+        // 5. 战斗与攻击槽
         'game._hsBattle': { wrap: prev => function() { const r = prev.apply(this, arguments); updateAttackDock(this); return r; } },
         'game._hsAfterShot': { wrap: prev => function(me, keepTurn) { const r = prev.apply(this, arguments); updateAttackDock(this); return r; } },
 
-        // 4. 绘制标记（只负责画特殊方块，绝不拦截原版点击）
+        // 6. 绘制标记
         'game._drawMarks': { wrap: prev => function(ctx, moves, skip) {
             for (const [key, res] of Object.entries(moves)) {
                 if (skip && skip.has(key)) continue;
@@ -98,8 +140,6 @@ g.ModEngine.registerMod('mod_modern', {
                 ctx.restore();
             }
         } }
-        // 🚨 注意：这里没有任何 `_hsClick`，也没有任何 `_buildDock` 的拦截！
-        // 一切都交还给原版自己处理。
     }
 });
 
@@ -232,31 +272,32 @@ function showArmory(ov, faction, gameInstance, onComplete) {
         if (selectedIds.length !== 6) return;
         try {
             const P = gameInstance.hs.order[gameInstance.hs.idx]; 
-            // 🚨 真正的手术：把玩家没选的从 P.objs 剔除，并赋予 patterns
-            P.objs = P.objs.filter(o => selectedIds.includes(o.key));
-            P.objs.forEach(o => {
-                const data = units.find(u => u.id === o.key);
-                if (data) {
-                    o.traitsStr = data.traits;
-                    o.patterns = data.patterns;
-                }
+            
+            // 构建新的玩家 objs
+            P.objs = selectedIds.map(id => {
+                const data = units.find(u => u.id === id);
+                // 用原版类生成实例，传入 img 路径！
+                const obj = new g.AObject({
+                    key: id, name: data.name, cells: data.shape, _adj: [0,0], img: data.img
+                });
+                obj.traitsStr = data.traits;
+                obj.patterns = data.patterns;
+                obj._img = data.img;
+                return obj;
             });
             gameInstance.myObjs = P.objs;
 
-            // 将全局 OBJECTS 替换为玩家选择的装备，这样原版底部的船坞重新渲染时就只有这 6 个了
-            if (typeof OBJECTS !== 'undefined') {
-                OBJECTS.length = 0;
-                P.objs.forEach(o => {
-                    const data = units.find(u => u.id === o.key);
-                    OBJECTS.push({
-                        key: o.key, name: o.name, cells: o.base, _adj: [0,0], img: data ? data.img : 'img/black.png'
-                    });
+            // 更新全局 OBJECTS 供原版底层使用
+            OBJECTS.length = 0;
+            P.objs.forEach(o => {
+                OBJECTS.push({
+                    key: o.key, name: o.name, cells: o.base, _adj: [0,0], img: o._img
                 });
-            }
+            });
         } catch (e) { console.error(e); }
         
         ov.style.display = 'none';
-        onComplete(); // 触发原版按钮 click，原版会自己处理界面显示和船坞重绘
+        onComplete();
     };
 }
 
