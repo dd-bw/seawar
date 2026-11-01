@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>联机动物</title>
+<script src="mqtt.min.js?v=20261013b"></script>
+<script src="peerjs.min.js"></script>
+<script>
+  // 无斜杠路径(如 域名/animals) 会让相对脚本/图片解析到根目录 -> 自动补斜杠
+  if (location.pathname.slice(-1) !== '/'
+      && !location.pathname.slice(-5).includes('.'))
+    location.replace(location.pathname + '/' + location.search);
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body { font-family: "Microsoft YaHei", system-ui, sans-serif; background: #eef3ee; }
+  #app { max-width: none; margin: 0; padding: 8px 12px 40px; }
+  #topbar { display: flex; align-items: center; gap: 12px; padding: 6px 0;
+            flex-wrap: wrap; }
+  #topbar b { font-size: 18px; color: #2a4d2e; }
+  #roomNo { font-size: 13px; color: #2d5aa0; }
+  #names { font-size: 13px; color: #555; flex: 1; }
+  #status { min-height: 22px; font-size: 14px; color: #333; margin-bottom: 6px; }
+  .hidden { display: none !important; }
+
+  /* 大厅 */
+  #lobby { display: flex; flex-direction: column; gap: 8px; max-width: 320px;
+           margin: 30px auto; }
+  #lobby h3 { text-align: center; color: #2a4d2e; }
+  #lobby input { padding: 8px; font-size: 14px; border: 1px solid #bbb;
+                 border-radius: 4px; }
+  #lobby button { padding: 9px; font-size: 14px; cursor: pointer;
+                  background: #2d7a3a; color: #fff; border: 0; border-radius: 4px; }
+  #btnLanJoin { background: #2d5aa0 !important; }
+  #btnAi { background: #8a6d2f !important; }
+
+  /* 对局区 */
+  #boards { display: flex; gap: 44px; align-items: flex-start; flex-wrap: wrap; }
+  .boardbox { background: #fff; padding: 22px 20px 24px; border-radius: 6px;
+              box-shadow: 0 1px 4px rgba(0,0,0,0.15); }
+  .boardtitle { font-size: 13px; color: #333; margin-bottom: 18px; }
+  .boardtitle.cur { color: #2d7a3a; font-weight: bold; }
+  #playersWrap { flex: 1; min-width: 300px; }
+  #players { display: flex; flex-wrap: wrap; gap: 44px; align-items: flex-start; }
+  #players canvas { cursor: crosshair; max-width: 100%; height: auto;
+                    display: block; touch-action: none; }
+  #mineC { max-width: 100%; height: auto; display: block; cursor: pointer;
+           touch-action: none; }
+
+  /* 物体坞 */
+  #shipbar { margin-top: 10px; }
+  #dockWrap { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #dockWrap canvas { background: #fff; border-radius: 6px; cursor: grab;
+                     box-shadow: 0 1px 4px rgba(0,0,0,0.15); }
+  #rotZone, #mirZone { width: 56px; height: 56px; display: flex; align-items: center;
+    justify-content: center; font-size: 26px; background: #fff; border-radius: 6px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.15); color: #2a4d2e; }
+  #rotZone { border: 2px dashed #2d7a3a; }
+  #mirZone { border: 2px dashed #2d5aa0; }
+  #confirmBtn { padding: 8px 18px; cursor: pointer; background: #2d7a3a;
+                color: #fff; border: 0; border-radius: 4px; font-size: 14px; }
+  #confirmBtn:disabled { background: #999; cursor: default; }
+  #exitBtn { padding: 6px 14px; cursor: pointer; }
+
+  /* 角色弹窗 */
+  #roleDlg { position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+    display: flex; align-items: center; justify-content: center; z-index: 10; }
+  #roleDlg .card { background: #fff; padding: 20px 26px; border-radius: 8px;
+    text-align: center; }
+  #roleDlg button { margin: 6px; padding: 8px 20px; cursor: pointer; border: 0;
+    border-radius: 4px; color: #fff; }
+
+  @media (max-width: 760px) {
+    #boards { flex-direction: column; }
+    #dockWrap { flex-wrap: wrap; }
+  }
+</style>
+<script defer src="https://cdnstatic.tencentcs.com/edgeone/pages/assets/unified.js" data-set=""></script></head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <b>联机动物</b>
+    <span id="roomNo"></span>
+    <span id="names"></span>
+  </div>
+  <div id="status"></div>
+  <div><button id="exitBtn" class="hidden">退出对局</button>
+    <button id="revealBtn" class="hidden">偷看AI部署(继续打)</button></div>
+
+  <div id="lobby">
+    <h3>加入房间</h3>
+    <input id="inName" placeholder="昵称" maxlength="20">
+    <input id="inRoom" placeholder="房间号(相同才能联机)" maxlength="24">
+    <button id="btnMods" style="background:#556">模组</button>
+    <button id="btnJoin">加入</button>
+    <button id="btnLanJoin">局域网加入</button>
+    <button id="btnAi">单机 AI</button>
+    <input id="hsCount" type="number" min="2" max="16" value="2" style="width:56px" title="线下轮战人数(2-16)">
+    <button id="btnHs">线下轮战</button>
+  </div>
+
+  <div id="game" class="hidden">
+    <div id="boards">
+      <div class="boardbox" id="mineBox">
+        <div class="boardtitle" id="mineTitle">我的地图(部署/对方攻击记录)</div>
+        <canvas id="mineC" width="360" height="360"></canvas>
+        <div class="boardtitle" id="myInfo" style="white-space:pre-line"></div>
+      </div>
+      <div id="playersWrap" class="hidden">
+        <div class="boardtitle">玩家地图(点击开火)</div>
+        <div id="players"></div>
+      </div>
+    </div>
+    <div id="shipbar" class="hidden">
+  <button id="btnRand" style="padding:8px 14px;font-size:14px;cursor:pointer;background:#8a6d2f;border:0;border-radius:4px;color:#fff;margin-bottom:8px">随机摆放</button>
+      <div id="dockWrap">
+        <div id="rotZone" title="拖到这里旋转">⟳</div>
+        <div id="mirZone" title="拖到这里镜像">⇋</div>
+        <button id="confirmBtn" disabled>确认部署</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="roleDlg" class="hidden">
+  <div class="card">
+    <h3>请选择你的身份</h3>
+    <p style="font-size:12px;color:#667;margin:8px 0">参战：部署物体并参与混战<br>
+       观战：只看别人打，不显示自己的地图</p>
+    <button style="background:#2d7a3a" id="btnPlayer">参战</button>
+    <button style="background:#2d5aa0" id="btnSpec">观战</button>
+  </div>
+</div>
+
+<script src="mod_engine.js?v=20261031n"></script>
+<script src="net.js?v=20261031n"></script>
+<script src="game.js?v=20261031n"></script>
+</body>
+</html>

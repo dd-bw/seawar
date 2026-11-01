@@ -36,6 +36,7 @@ const SKILLS = {
               [0, 0], [0, 1], [1, -1], [1, 0], [1, 1]] },
 };
 const NAMES = ['地震', '陨石', '五子连珠', '炮'];   // AI 优先级(性价比)
+let ROT = 0;   // 打击范围旋转角(0~3, 每按一次 ⟳ 顺时针 90°)
 
 g.ModEngine.registerMod('skill_mod', {
     meta: {
@@ -79,12 +80,38 @@ g.ModEngine.registerMod('skill_mod', {
                         if (g2.phase !== 'battle' || !g2._skillOn
                             || !g2._skillOn())
                             return;
+                        /* 拖拽中: 空格旋转预览, 其余按键忽略 */
+                        if (g2._skDrag) {
+                            if (e.key === ' ') {
+                                e.preventDefault();
+                                g2._skRotate();
+                                g2._skDragRefresh();
+                            }
+                            return;
+                        }
+                        if (e.key === ' ') {
+                            e.preventDefault();   // 防页面滚动
+                            g2._skRotate();
+                            return;
+                        }
                         const names = Object.keys(SKILLS);
                         if (e.key >= '1' && e.key <= '5')
                             g2.fireSkill(names[+e.key - 1]);
                         else if (e.key === '6')
                             g2.endTurnSkill();
                     });
+                    /* 拖拽施放: 指针移动/抬起全局接管 */
+                    if (!window._skPtrBound) {
+                        window._skPtrBound = true;
+                        window.addEventListener('pointermove', (e) => {
+                            const g2 = window.game;
+                            if (g2 && g2._skDragMove) g2._skDragMove(e);
+                        });
+                        window.addEventListener('pointerup', (e) => {
+                            const g2 = window.game;
+                            if (g2 && g2._skDragEnd) g2._skDragEnd(e);
+                        });
+                    }
                 }
             } catch (e) { /* 键盘绑定失败不影响本体 */ }
             return r;
@@ -106,12 +133,13 @@ g.ModEngine.registerMod('skill_mod', {
                 /* 亡语回合中: 点击是亡语炮, 交给苍蝇亡语模组 */
                 if (this._ds && this._ds.cur)
                     return prev.apply(this, arguments);
+                /* 支持瞄准已攻击位置(已打过的格开火时自动跳过) */
                 if (this._skillOn && this._skillOn()
                     && this.phase === 'battle' && !this.busy
-                    && P && P.alive && P !== this._hsCur()
-                    && !P.moves[r + ',' + c]) {
+                    && P && P.alive && P !== this._hsCur()) {
                     this._aim = { uid: P.uid, r, c };
                     this._hsDrawAll();
+                    this._syncSkillUI();   // 瞄准变更: 按钮红底/可用即时刷新
                     return;
                 }
             } catch (e) { /* 异常退回原实现 */ }
@@ -124,8 +152,7 @@ g.ModEngine.registerMod('skill_mod', {
                     && this.myTurn && !this.busy) {
                     const cv = this._enemyCanvas('ai');
                     const rc = this._cellFromEvent(cv, e);
-                    if (rc && rc[0] >= 0
-                        && !this.myMoves[rc[0] + ',' + rc[1]]) {
+                    if (rc && rc[0] >= 0) {
                         this._aim = { uid: 'ai', r: rc[0], c: rc[1] };
                         this.drawAll();
                         return;
@@ -317,18 +344,21 @@ g.ModEngine.registerMod('skill_mod', {
                 const P = this.hs.order.find(p => p.uid === aim.uid);
                 if (!P || !P.alive) return;
                 if (!P.moves) P.moves = {};
-                if (P.moves[aim.r + ',' + aim.c]) {
-                    this._aim = null; this._hsDrawAll(); return;
-                }
                 const hb = this.hs.boards.find(q => q.P === P);
                 if (!hb || !hb.cv) return;
-                this._skillBusy = true;   // 动画链期间禁止再次开火/结束回合
-                this._addEnergy(me, -SK.cost);   // 扣费即时, 条缓变
-                this._aim = null;
-                const cells = SK.cells
+                /* 旋转后的打击范围(每按一次 ⟳ 顺时针 90°) */
+                let pat = SK.cells;
+                for (let i = 0; i < ROT; i++)
+                    pat = pat.map(([dr, dc]) => [dc, -dr]);
+                /* 已攻击位置也可瞄准: 已打过的格自动跳过 */
+                const cells = pat
                   .map(([dr, dc]) => [aim.r + dr, aim.c + dc])
                   .filter(([r, c]) => r >= 0 && r < N && c >= 0 && c < N
                     && !P.moves[r + ',' + c]);
+                if (!cells.length) return;   // 无可打击格: 不扣费
+                this._skillBusy = true;   // 动画链期间禁止再次开火/结束回合
+                this._addEnergy(me, -SK.cost);   // 扣费即时, 条缓变
+                this._aim = null;
                 let landed = 0, flying = 0;
                 const done = () => {
                     if (landed >= cells.length && flying <= 0) {
@@ -375,18 +405,19 @@ g.ModEngine.registerMod('skill_mod', {
                 });
             } else if (this.mode === 'ai') {
                 if (!this.myTurn || this.busy || aim.uid !== 'ai') return;
-                if (this.myMoves[aim.r + ',' + aim.c]) {
-                    this._aim = null; this.drawAll(); return;
-                }
                 const cv = this._enemyCanvas('ai');
                 if (!cv) return;
-                this._skillBusy = true;
-                this._addEnergy('me', -SK.cost);
-                this._aim = null;
-                const cells = SK.cells
+                let pat = SK.cells;
+                for (let i = 0; i < ROT; i++)
+                    pat = pat.map(([dr, dc]) => [dc, -dr]);
+                const cells = pat
                   .map(([dr, dc]) => [aim.r + dr, aim.c + dc])
                   .filter(([r, c]) => r >= 0 && r < N && c >= 0 && c < N
                     && !this.myMoves[r + ',' + c]);
+                if (!cells.length) return;   // 无可打击格: 不扣费
+                this._skillBusy = true;
+                this._addEnergy('me', -SK.cost);
+                this._aim = null;
                 let landed = 0, flying = 0;
                 const done = () => {
                     if (landed >= cells.length && flying <= 0) {
@@ -768,6 +799,10 @@ g.ModEngine.registerMod('skill_mod', {
                           + SKILLS[name].cost;
                         t.style.cssText = 'font-size:11px;';
                         b.append(im, t);
+                        b.append(im, t);
+                        b.style.touchAction = 'none';   // 拖拽防滚动
+                        b.onpointerdown = (ev) =>
+                          this._skDragStart(ev, name);
                         b.onclick = () => this.fireSkill(name);
                         row.appendChild(b);
                     }
@@ -779,17 +814,69 @@ g.ModEngine.registerMod('skill_mod', {
                       + 'padding:8px 12px;cursor:pointer;font-size:13px;';
                     end.onclick = () => this.endTurnSkill();
                     row.appendChild(end);
+                    /* 旋转按钮: 打击范围顺时针 90° */
+                    const rot = document.createElement('button');
+                    rot.dataset.sk = '__rot';
+                    rot.textContent = '⟳';
+                    rot.title = '旋转打击范围(顺时针 90°)';
+                    rot.style.cssText = 'background:#1d3a2a;color:#8fd06a;'
+                      + 'border:1px solid #3a4a5e;border-radius:6px;'
+                      + 'padding:8px 28px;cursor:pointer;font-size:18px;'
+                      + 'line-height:1;min-width:72px;';
+                    rot.onclick = () => this._skRotate();
+                    row.appendChild(rot);
                     box.appendChild(row);
                 }
                 /* 共用按钮行: 仅当前行动方的板可点 */
                 const e = this._energyOf(uid);
                 const active = this._isActor(uid);
+                const N2 = (typeof A_BOARD !== 'undefined'
+                  ? A_BOARD : 15);
+                const aim = this._aim;
+                let target = null;   // 该板被瞄准时的打击目标(moves 表)
+                if (aim) {
+                    if (this.mode === 'hs' && this.hs) {
+                        const P = this.hs.order
+                          .find(p => p.uid === uid);
+                        target = (P && P.alive && aim.uid === uid)
+                          ? P : null;
+                    } else if (this.mode === 'ai' && uid === 'me'
+                        && aim.uid === 'ai') {
+                        target = { moves: this.myMoves || {} };
+                    }
+                }
+                /* 当前瞄准下该技能是否还有可打击格 */
+                const hasShot = (sk) => {
+                    if (!aim) return true;
+                    let pat = sk.cells;
+                    for (let i = 0; i < ROT; i++)
+                        pat = pat.map(([dr, dc]) => [dc, -dr]);
+                    const mv = target ? target.moves : null;
+                    if (!mv) return true;
+                    return pat.some(([dr, dc]) => {
+                        const r = aim.r + dr, c = aim.c + dc;
+                        return r >= 0 && r < N2 && c >= 0 && c < N2
+                          && !mv[r + ',' + c];
+                    });
+                };
                 for (const b of row.querySelectorAll('button[data-sk]')) {
                     const sk = SKILLS[b.dataset.sk];
-                    const usable = active && (!sk || e >= sk.cost);
+                    let usable = active, red = false;
+                    if (active && sk) {
+                        if (target && !hasShot(sk)) {
+                            red = true;           // 无可打格: 红底禁用
+                            usable = false;
+                        } else {
+                            usable = e >= sk.cost;
+                        }
+                    }
                     b.disabled = !usable;
+                    b.style.background = red ? '#7a1f1f' : '#1d2530';
                     b.style.opacity = usable ? '1' : '.45';
                 }
+                /* 技能图片随旋转角度同步旋转 */
+                for (const im of row.querySelectorAll('button[data-sk] img'))
+                    im.style.transform = 'rotate(' + ROT * 90 + 'deg)';
             };
             if (this.mode === 'hs' && this.hs)
                 for (const b of this.hs.boards) {
@@ -811,6 +898,129 @@ g.ModEngine.registerMod('skill_mod', {
                 return uid === 'me' && !!this.myTurn;
             const cur = this._hsCur();
             return !!cur && cur.uid === uid;
+        },
+        /* ⟳ 旋转: 打击范围顺时针 90°, 按钮图片同步旋转 */
+        'game._skRotate': function () {
+            ROT = (ROT + 1) % 4;
+            this._syncSkillUI();
+        },
+        /* ---- 技能拖拽: 按住按钮拖到敌方海图, 实时预览打击点,
+         * 松手开火; 中途空格可旋转 ---- */
+        'game._skDragStart': function (e, name) {
+            if (!this._skillOn || !this._skillOn()
+                || (this._ds && this._ds.cur) || this._skillBusy) return;
+            if (e.button !== undefined && e.button !== 0) return;
+            this._skDrag = { name, x0: e.clientX, y0: e.clientY,
+              lx: e.clientX, ly: e.clientY, moved: false,
+              aim: null, dots: [] };
+            if (e.preventDefault) e.preventDefault();
+        },
+        'game._skDragMove': function (e) {
+            const d = this._skDrag;
+            if (!d) return;
+            d.lx = e.clientX; d.ly = e.clientY;
+            if (!d.moved && (Math.abs(e.clientX - d.x0) > 6
+                || Math.abs(e.clientY - d.y0) > 6)) d.moved = true;
+            if (!d.moved) return;
+            const t = this._skCellAt(e);
+            d.aim = t ? { uid: t.uid, r: t.r, c: t.c } : null;
+            this._skDragRender();
+        },
+        'game._skDragRefresh': function () {
+            if (this._skDrag && this._skDrag.moved) this._skDragRender();
+        },
+        'game._skTargetBoard': function (uid) {
+            if (this.mode === 'hs' && this.hs) {
+                const me = this._hsCur();
+                const b = this.hs.boards
+                  .find(q => q.P && q.P.uid === uid);
+                return (b && b.P !== me && b.P.alive) ? b : null;
+            }
+            if (this.mode === 'ai' && uid === 'ai') {
+                const cv = this._enemyCanvas('ai');
+                return cv ? { P: null, cv } : null;
+            }
+            return null;
+        },
+        'game._skDragRender': function () {
+            const d = this._skDrag;
+            if (!d || typeof document === 'undefined') return;
+            while (d.dots.length) {
+                const x = d.dots.pop();
+                if (x.remove) x.remove();
+            }
+            const SK = SKILLS[d.name];
+            const t = d.aim ? this._skTargetBoard(d.aim.uid) : null;
+            if (!t || !SK || !t.cv
+                || !t.cv.getBoundingClientRect) return;
+            const N = (typeof A_BOARD !== 'undefined' ? A_BOARD : 15);
+            let pat = SK.cells;
+            for (let i = 0; i < ROT; i++)
+                pat = pat.map(([dr, dc]) => [dc, -dr]);
+            const rc = t.cv.getBoundingClientRect();
+            const cell = rc.width / N;
+            const sx = window.scrollX || 0, sy = window.scrollY || 0;
+            const moves = (this.mode === 'ai' && d.aim.uid === 'ai')
+              ? (this.myMoves || {}) : ((t.P && t.P.moves) || {});
+            for (const [dr, dc] of pat) {
+                const r = d.aim.r + dr, c = d.aim.c + dc;
+                if (r < 0 || r >= N || c < 0 || c >= N) continue;
+                const live = !moves[r + ',' + c];
+                const dot = document.createElement('div');
+                dot.style.cssText = 'position:absolute;width:'
+                  + Math.round(cell * 0.7) + 'px;height:'
+                  + Math.round(cell * 0.7) + 'px;border-radius:50%;'
+                  + 'pointer-events:none;z-index:425;border:2px solid '
+                  + (live ? '#ff8a3d' : '#9aa4b2') + ';background:'
+                  + (live ? 'rgba(255,138,61,.25)'
+                    : 'rgba(120,130,140,.2)')
+                  + ';left:' + Math.round(rc.left + (c + 0.15) * cell
+                    + sx) + 'px;top:' + Math.round(rc.top
+                    + (r + 0.15) * cell + sy) + 'px;';
+                document.body.appendChild(dot);
+                d.dots.push(dot);
+            }
+        },
+        'game._skCellAt': function (e) {
+            const cand = [];
+            if (this.mode === 'hs' && this.hs) {
+                const me = this._hsCur();
+                for (const b of this.hs.boards)
+                    if (b.P && b.P.alive && b.P !== me)
+                        cand.push({ uid: b.P.uid, cv: b.cv });
+            } else if (this.mode === 'ai') {
+                cand.push({ uid: 'ai', cv: this._enemyCanvas('ai') });
+            }
+            const N = (typeof A_BOARD !== 'undefined' ? A_BOARD : 15);
+            for (const t of cand) {
+                if (!t.cv || !t.cv.getBoundingClientRect) continue;
+                const rc = t.cv.getBoundingClientRect();
+                if (e.clientX < rc.left || e.clientX > rc.right
+                    || e.clientY < rc.top || e.clientY > rc.bottom)
+                    continue;
+                const c = Math.floor((e.clientX - rc.left)
+                  / (rc.width / N));
+                const r = Math.floor((e.clientY - rc.top)
+                  / (rc.height / N));
+                if (r < 0 || r >= N || c < 0 || c >= N) continue;
+                return { uid: t.uid, cv: t.cv, r, c };
+            }
+            return null;
+        },
+        'game._skDragEnd': function (e) {
+            const d = this._skDrag;
+            if (!d) return;
+            this._skDrag = null;
+            while (d.dots.length) {
+                const x = d.dots.pop();
+                if (x.remove) x.remove();
+            }
+            if (d.moved && d.aim) {
+                this._aim = d.aim;      // 落点即瞄准点, 直接开火
+                this.fireSkill(d.name);
+            } else if (!d.moved) {
+                this.fireSkill(d.name); // 原地点击(click 幂等兜底)
+            }
         },
     },
 });
