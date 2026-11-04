@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+  <circle cx="64" cy="64" r="56" fill="#c8352b" stroke="#7a1f1f" stroke-width="6"/>
+  <circle cx="64" cy="64" r="44" fill="none" stroke="#7a1f1f" stroke-width="2"/>
+  <text x="64" y="90" font-size="64" font-family="KaiTi,STKaiti,serif" font-weight="bold" text-anchor="middle" fill="#ffffff">炮</text>
+</svg>

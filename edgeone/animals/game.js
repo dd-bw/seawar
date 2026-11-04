@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-15';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-22';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -83,7 +83,8 @@ function _modsBarRender() {
  * 文件夹重新部署即识别); file:// 双击(fetch 被 CORS 禁)静默跳过 fetch,
  * 用内置清单 + 曾在 HTTP 下学到的清单(localStorage)兜底(离线可用) */
 const _MODS_BUILTIN = ['mode_default', 'fly_mod', 'mod_example', 'bigmap',
-  'fly_deathrattle', 'mod_modern', 'math_disguise', 'skill_mod'];
+  'fly_deathrattle', 'mod_modern', 'math_disguise', 'skill_mod',
+  'board_games'];
 
 /* file:// 探测: fetch 只在 http(s) 下有意义(file:// 下全被 CORS 拦,
  * 试了也是一串报错) */
