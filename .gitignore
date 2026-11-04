@@ -1,3 +1,6 @@
 .atomcode/
 # EdgeOne 构建期产物(每次部署由 tools/gen-mods-list.mjs 重新生成)
 edgeone/animals/mods/list.json
+
+# 本地开发工具(编译器/GUI/文档/示例)—— 不参与 add/commit/push
+tools/
