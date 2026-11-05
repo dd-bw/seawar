@@ -210,12 +210,12 @@ g.ModEngine.registerMod('mod_modern', {
 
 const ARMORY_DATA = {
     A: [
-        { id: 'A_m1', name: 'M1艾布拉姆斯', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '重甲III', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], desc: '主战坦克。' },
-        { id: 'A_f35', name: 'F35闪电II', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '隐身IV', patterns: [ { name: '2x4伤害', type: 'attack', w: 4, h: 2 }, { name: '4x4侦查', type: 'recon', w: 4, h: 4 } ], desc: '隐身战机。' },
-        { id: 'A_ford', name: '福特级航母', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]], traits: '重甲II，破甲I', patterns: [ { name: '2x6伤害', type: 'attack', w: 6, h: 2 }, { name: '3x4伤害', type: 'attack', w: 4, h: 3 } ], desc: '航母。' },
-        { id: 'A_bradley', name: '布雷德利战车', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '无', patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 }, { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ], desc: '战车。' },
-        { id: 'A_m109', name: 'M109帕拉丁', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]], traits: '破甲II', patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], desc: '榴弹炮。' },
-        { id: 'A_a10', name: 'A10疣猪', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '破甲II', patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 }, { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ], desc: '攻击机。' }
+        { id: 'A_m1', name: 'M1艾布拉姆斯', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '重甲III', stats: { armor: 3, pierce: 0, stealth: 0 }, patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], desc: '主战坦克。' },
+        { id: 'A_f35', name: 'F35闪电II', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '隐身IV', stats: { armor: 0, pierce: 0, stealth: 4 }, patterns: [ { name: '2x4伤害', type: 'attack', w: 4, h: 2 }, { name: '4x4侦查', type: 'recon', w: 4, h: 4 } ], desc: '隐身战机。' },
+        { id: 'A_ford', name: '福特级航母', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]], traits: '重甲II，破甲I', stats: { armor: 2, pierce: 1, stealth: 0 }, patterns: [ { name: '2x6伤害', type: 'attack', w: 6, h: 2 }, { name: '3x4伤害', type: 'attack', w: 4, h: 3 } ], desc: '航母。' },
+        { id: 'A_bradley', name: '布雷德利战车', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], traits: '无', stats: { armor: 0, pierce: 0, stealth: 0 }, patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 }, { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ], desc: '战车。' },
+        { id: 'A_m109', name: 'M109帕拉丁', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]], traits: '破甲II', stats: { armor: 0, pierce: 2, stealth: 0 }, patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ], desc: '榴弹炮。' },
+        { id: 'A_a10', name: 'A10疣猪', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]], traits: '破甲II', stats: { armor: 0, pierce: 2, stealth: 0 }, patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 }, { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ], desc: '攻击机。' }
     ]
 };
 
@@ -492,42 +492,86 @@ function dropAttack(e) {
 function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     if (obj && me._usedCols && me._usedCols.has(obj.key)) return;   // 函数内拦截: 该列本回合已用
+    
+    // 🚨 获取攻击方的破甲值（如果没有则是0）
+    const attackerPierce = (obj.stats && obj.stats.pierce) ? obj.stats.pierce : 0;
+
     gameInstance.busy = true; let delay = 0, hitCount = 0, reconFound = false; const targets = [];
     for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) { const nr = startR + r, nc = startC + c; if (nr >= 0 && nr < AB && nc >= 0 && nc < AB) targets.push([nr, nc]); }
+    
     targets.forEach(([nr, nc]) => {
         setTimeout(() => {
-            const cellKey = nr + ',' + nc; const covers = P.objs.filter(o => o.placed && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
+            const cellKey = nr + ',' + nc; 
+            const covers = P.objs.filter(o => o.placed && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
+            
             if (pat.type === 'recon') {
-                if (covers.length > 0 && !covers.some(o => o.traitsStr && o.traitsStr.includes('隐身'))) { P.moves[cellKey] = 'recon'; reconFound = true; }
-            } else {
+                // ========= 侦查判定 =========
                 if (covers.length > 0) {
-                    let isArmor = false;
-                    covers.forEach(o => { if (o.traitsStr && o.traitsStr.includes('重甲') && !P._armorHits.has(cellKey)) { P._armorHits.add(cellKey); isArmor = true; P.moves[cellKey] = 'armor'; } });
-                    if (!isArmor) { P.moves[cellKey] = 'hit'; covers.forEach(o => o.hits.add(nr + ',' + nc)); hitCount++; }
-                } else { P.moves[cellKey] = 'miss'; }
+                    let shown = false;
+                    covers.forEach(o => {
+                        // 每个单位初始拥有完整的隐身值，如果没被耗尽，则免疫侦查
+                        if (o._stealthLeft === undefined) o._stealthLeft = o.stats ? o.stats.stealth : 0;
+                        if (o._stealthLeft > 0) {
+                            o._stealthLeft--; // 消耗1点隐身
+                        } else {
+                            shown = true; // 隐身耗尽，显形
+                        }
+                    });
+                    if (shown) { P.moves[cellKey] = 'recon'; reconFound = true; }
+                }
+            } else {
+                // ========= 火力伤害判定 =========
+                if (covers.length > 0) {
+                    let isArmorBlocked = false;
+                    covers.forEach(o => {
+                        // 初始化单位的剩余护甲值
+                        if (o._armorLeft === undefined) o._armorLeft = o.stats ? o.stats.armor : 0;
+                        
+                        // 计算破甲后的有效护甲
+                        const effectiveArmor = Math.max(0, o._armorLeft - attackerPierce);
+                        
+                        if (effectiveArmor > 0) {
+                            isArmorBlocked = true; 
+                            o._armorLeft--; // 扣除1点护甲
+                            // 注意：如果这格有护甲，就不算受到真实伤害，不加入 o.hits
+                        } else {
+                            o._armorLeft = 0; // 护甲到底，保持为0
+                        }
+                    });
+                    
+                    if (isArmorBlocked) {
+                        P.moves[cellKey] = 'armor'; // 空心方块
+                    } else {
+                        P.moves[cellKey] = 'hit';   // 红叉
+                        covers.forEach(o => o.hits.add(nr + ',' + nc));
+                        hitCount++;
+                    }
+                } else { 
+                    P.moves[cellKey] = 'miss'; 
+                }
             }
             gameInstance._hsDrawAll();
-        }, delay); delay += 80;
+        }, delay); 
+        delay += 80;
     });
+    
     setTimeout(() => {
-        if (P.objs.every(o => !o.placed || o.sunk())) { P.alive = false; gameInstance.setStatus(me.name + ' 摧毁了 ' + P.name + '！'); } 
-        else { gameInstance.setStatus(pat.type === 'recon' ? (reconFound ? '发现目标' : '未发现') : (hitCount > 0 ? '命中！' : '未命中')); }
-        /* 击沉显形: 完全打出的单位登记到核心 _sunkByTarget,
-         * 由原版绘制管线把贴图画到对方海图上(按 key|坐标 去重) */
+        if (P.objs.every(o => !o.placed || o.sunk())) { 
+            P.alive = false; gameInstance.setStatus(me.name + ' 摧毁了 ' + P.name + '！'); 
+        } else { 
+            gameInstance.setStatus(pat.type === 'recon' ? (reconFound ? '发现目标' : '未发现') : (hitCount > 0 ? '命中！' : '未命中')); 
+        }
         for (const o of P.objs)
             if (o.placed && o.sunk())
-                gameInstance._sunkPush(P.uid, [{ key: o.key,
-                  rot: o.rot || 0, mirror: o.mirror || 0,
-                  r: o.r, c: o.c }]);
+                gameInstance._sunkPush(P.uid, [{ key: o.key, rot: o.rot || 0, mirror: o.mirror || 0, r: o.r, c: o.c }]);
         gameInstance.busy = false;
-        /* 回合规则: 每个可用列(摆放且未沉且带图案)都打一次才结束,
-         * 不能用的列跳过, 未命中也续行 */
-        const usableCols = me.objs.filter(o => o.placed && !o.sunk()
-          && o.patterns && o.patterns.length);
-        const allUsed = usableCols.every(o => me._usedCols
-          && me._usedCols.has(o.key));
+        const usableCols = me.objs.filter(o => o.placed && !o.sunk() && o.patterns && o.patterns.length);
+        const allUsed = usableCols.every(o => me._usedCols && me._usedCols.has(o.key));
         const keepTurn = !allUsed;
-        if (!keepTurn || !P.alive) { const next = gameInstance.hs.order[(gameInstance.hs.order.indexOf(me) + 1) % gameInstance.hs.order.length]; if (next) next._usedPatterns = new Set(); }
+        if (!keepTurn || !P.alive) { 
+            const next = gameInstance.hs.order[(gameInstance.hs.order.indexOf(me) + 1) % gameInstance.hs.order.length]; 
+            if (next) next._usedPatterns = new Set(); 
+        }
         gameInstance._hsAfterShot(me, keepTurn && P.alive); gameInstance._hsDrawAll();
     }, delay + 100);
 }
