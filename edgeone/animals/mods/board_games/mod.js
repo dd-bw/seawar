@@ -37,6 +37,10 @@ function btn(txt, fn, css) {
 BG.status = function (msg) {
   if (BG._statusEl) BG._statusEl.textContent = msg;
 };
+BG.colorName = function (hex) {
+  return ({ '#d33': '红', '#f80': '橙', '#2a7': '绿', '#36c': '蓝',
+    '#a3f': '紫', '#ec3': '黄' })[hex] || hex;
+};
 BG.statusHTML = function (html, color) {
   if (!BG._statusEl) return;
   BG._statusEl.innerHTML = '<span style="color:' + (color || '#ffd37a')
@@ -140,6 +144,13 @@ BG.setup = function (id) {
           + 'margin-bottom:8px;');
         row.appendChild(mk('div', 'width:90px',
           '座位' + (i + 1) + (i === 0 ? '(先手)' : '')));
+        if (d.PC6) {                         // 跳棋: 列出该席颜色
+          row.appendChild(mk('span', 'display:inline-block;width:14px;'
+            + 'height:14px;border-radius:50%;background:' + d.PC6[i]
+            + ';border:1px solid #10141c;vertical-align:middle;'));
+          row.appendChild(mk('span', 'color:#cdd8e4;font-size:13px;width:30px',
+            BG.colorName(d.PC6[i])));
+        }
         const toggle = btn(seats[i] === 'H' ? '人类' : '电脑',
           () => { seats[i] = seats[i] === 'H' ? 'AI' : 'H'; render(); },
           seats[i] === 'H'
@@ -219,6 +230,11 @@ BG.startGame = function (id, seats, opts, seed) {
     bar.appendChild(btn('◀ 返回', () => BG.setup(id)));
     bar.appendChild(btn('新局', () => BG.startGame(id, seats, opts)));
     bar.appendChild(btn('悔棋', () => BG.undo()));
+    bar.appendChild(btn('动画:' + (BG.animOn === false ? '关' : '开'),
+      function () {
+        BG.animOn = BG.animOn === false;
+        this.textContent = '动画:' + (BG.animOn === false ? '关' : '开');
+      }));
     bar.appendChild(btn('导出棋谱', () => BG.exportRec()));
     bar.appendChild(btn('回放', () => { if (BG.sess && BG.sess.rec) BG.replayOpen(BG.sess.rec); }));
     bar.appendChild(btn('导入棋谱', () => BG.importRec()));
@@ -302,7 +318,8 @@ BG.applyMove = function (mv, byHuman) {
     BG.redraw();
     BG.afterMove(true);
   };
-  const anim = s.def.pxAt ? s.def.pxAt(s.state, mv, mover) : null;
+  const anim = BG.animOn === false ? null
+    : (s.def.pxAt ? s.def.pxAt(s.state, mv, mover) : null);
   if (anim && anim.to && anim.draw && BG.ctx && !s.over) {
     BG._busy = true;                       // 动画期间锁输入
     BG.flyPiece(anim, BG.hiddenState(s, mv), finish);
@@ -404,8 +421,10 @@ BG.afterMove = function (played) {
     return;
   }
   const seat = s.seats[s.cur];
+  const cname = s.def.PC6
+    ? '(' + BG.colorName(s.def.PC6[s.cur]) + ')' : '';
   BG.status('第 ' + (s.history.length + 1) + ' 步 · 轮到 '
-    + seat.label + (seat.kind === 'AI' ? '(思考中…)' : ''));
+    + seat.label + cname + (seat.kind === 'AI' ? '(思考中…)' : ''));
   if (seat.kind === 'AI' && !BG.replay) {
     BG._busy = true;
     const run = () => {
@@ -418,9 +437,10 @@ BG.afterMove = function (played) {
       BG.applyMove(mv, false);
     };
     // 全 AI 对局同样逐手延时: 每手动画完整播放后再走下一手,
-    // 修复全 AI 时上一手动画被下一手立即覆盖(播放不完全)的 bug
+    // 修复全 AI 时上一手动画被下一手立即覆盖(播放不完全)的 bug;
+    // 动画关: 零冷却立即出结果(0ms 异步, 防同步深递归爆栈)
     if (BG._aiTO) clearTimeout(BG._aiTO);
-    BG._aiTO = setTimeout(run, 420);
+    BG._aiTO = setTimeout(run, BG.animOn === false ? 0 : 420);
   }
 };
 /* ---- 对局录制 / 回放 / 分支 ---- */
@@ -567,6 +587,7 @@ BG.replayStep = function (animated) {
   const m = R.rec.moves[R.i];
   const pre = BG.replayState(R.rec, R.i);
   R.i++;
+  /* 回放"▶ 动画"永远有动画, 不受动画开关影响(开关只管对局走子) */
   if (animated && BG.ctx) {
     const d = BG.games[R.rec.game];
     const anim = d.pxAt(pre.state, m.mv, m.p);
@@ -1869,20 +1890,11 @@ BG.games.go = {
     st.ko = t.ko;
     st.caps[pl] += t.caps.length;
     st.passes = 0;
+    st.last = [mv[0], mv[1]];            // 落子红点标记用
     return {};
   },
   pxAt(st, mv, pl) {
-    const cs = BG.cs, x = 20 + mv[1] * cs, y = 20 + mv[0] * cs;
-    const p = pl || 1;
-    return { to: [x, y],
-      draw: (ctx, dx, dy) => {
-        ctx.beginPath();
-        ctx.arc(dx, dy, cs * 0.42, 0, 7);
-        ctx.fillStyle = p === 1 ? '#111' : '#fff';
-        ctx.fill();
-        ctx.strokeStyle = p === 1 ? '#000' : '#999';
-        ctx.stroke();
-      } };                              // 无 from: 原位淡入缩放
+    return null;                         // 落子即现, 不做淡入动画
   },
   click(s, pl, x, y) {
     const N = s.state.n;
@@ -1918,6 +1930,12 @@ BG.games.go = {
       ctx.fill();
       ctx.strokeStyle = '#333';
       ctx.stroke();
+    }
+    if (st.last) {                       // 新落子: 红点标记
+      ctx.fillStyle = '#e6392e';
+      ctx.beginPath();
+      ctx.arc(ox + cs * st.last[1], oy + cs * st.last[0], 4, 0, 7);
+      ctx.fill();
     }
     ctx.fillStyle = '#333';
     ctx.font = '13px Consolas';
@@ -2124,6 +2142,7 @@ BG.games.checkers = {
     const p = st.pieces[pl][mv.idx];
     st.pieces[pl][mv.idx] = mv.to;
     st.sel = null;
+    st.last = { from: p.slice(), to: mv.to.slice() };   // 银边/白点标记用
     const camp = this.targetOf(st, pl);
     if (st.pieces[pl].every(q => this.inCamp(camp, q[0], q[1])))
       return { over: true, text: '全部入营, 玩家' + pl + ' 获胜!' };
@@ -2228,6 +2247,20 @@ BG.games.checkers = {
       }
       ctx.lineWidth = 1;
     }
+    if (st.last) {                         // 上一步: 终点银边+起点白点
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.arc(px(st.last.from[0], st.last.from[1])[0],
+        px(st.last.from[0], st.last.from[1])[1], cs * 0.13, 0, 7);
+      ctx.fill();
+      const c2 = px(st.last.to[0], st.last.to[1]);
+      ctx.strokeStyle = '#c9cdd6';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(c2[0], c2[1], cs * 0.4, 0, 7);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
     if (st.sel) {
       const c = px(st.sel[0], st.sel[1]);
       ctx.strokeStyle = '#20c040';
@@ -2245,7 +2278,7 @@ BG.games.checkers = {
       }
     }
   },
-  PC6: ['#d33', '#e90', '#2a7', '#36c', '#a3f', '#e92'],
+  PC6: ['#d33', '#f80', '#2a7', '#36c', '#a3f', '#ec3'],
   /* AI: 贪心 — 最大化向目标营顶尖的距离增益 */
   aiMove(st, pl, diff) {
     const G = BG.games.checkers;
