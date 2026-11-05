@@ -290,7 +290,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
 
     render();
 
-    confirmBtn.onclick = () => {
+   confirmBtn.onclick = () => {
         if (selectedIds.length !== 6) return;
         try {
             const P = gameInstance.hs.order[gameInstance.hs.idx]; 
@@ -306,32 +306,43 @@ function showArmory(ov, faction, gameInstance, onComplete) {
                 }
             });
 
-            // 🚨 核心召唤逻辑：检查是否带了布雷德利
+            // 🚨 核心召唤逻辑
             const hasBradley = P.objs.some(o => o.key === 'A_bradley');
-            if (hasBradley) {
+            if (hasBradley && P.objs.length > 0) {
+                // 从现有的第一个实例中直接偷取构造函数，绝对不会有 g.AObject 报错！
+                const AObjectClass = P.objs[0].constructor;
                 const squadData = units.find(u => u.id === 'A_squad');
-                const squadObj = new g.AObject({
-                    key: 'A_squad', name: squadData.name, cells: squadData.shape, _adj: [0,0], img: squadData.img
+                
+                const squadObj = new AObjectClass({
+                    key: 'A_squad', 
+                    name: squadData.name, 
+                    cells: squadData.shape, 
+                    _adj: [0, 0], 
+                    img: 'img/black.png' // 兜底图片
                 });
                 squadObj.traitsStr = squadData.traits;
                 squadObj.patterns = squadData.patterns;
                 squadObj.stats = squadData.stats;
                 squadObj.parentId = 'A_bradley';
-                P.objs.push(squadObj);
+                
+                P.objs.push(squadObj); 
             }
+            
             gameInstance.myObjs = P.objs;
 
-            // 同步更新全局 OBJECTS（把新生成的小车也塞进去）
+            // 更新全局 OBJECTS，让原版底层画出这第 7 个单位
             if (typeof OBJECTS !== 'undefined') {
                 OBJECTS.length = 0;
                 P.objs.forEach(o => {
                     OBJECTS.push({ 
-                        key: o.key, name: o.name, cells: o.base, 
-                        _adj: [0,0], img: o._img || ('img/' + o.key.slice(2).toLowerCase() + '.png')
+                        key: o.key, name: o.name, cells: o.base, _adj: [0,0], 
+                        img: o._img || ('img/' + o.key.slice(2).toLowerCase() + '.png')
                     });
                 });
             }
-        } catch (e) { console.error(e); }
+        } catch (e) { 
+            console.error("小队召唤失败:", e); 
+        }
 
         ov.style.display = 'none';
         onComplete();
