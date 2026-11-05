@@ -349,6 +349,7 @@ function showArmory(ov, faction, gameInstance, onComplete) {
                 if (data) {
                     o.traitsStr = data.traits;
                     o.patterns = data.patterns;
+                    o.stats = data.stats;
                 }
             });
             gameInstance.myObjs = P.objs;
@@ -491,10 +492,10 @@ function dropAttack(e) {
 }
 function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
-    if (obj && me._usedCols && me._usedCols.has(obj.key)) return;   // 函数内拦截: 该列本回合已用
+    if (obj && me._usedCols && me._usedCols.has(obj.key)) return;
     
-    // 🚨 获取攻击方的破甲值（如果没有则是0）
-    const attackerPierce = (obj.stats && obj.stats.pierce) ? obj.stats.pierce : 0;
+    // 获取攻击方的破甲值
+    const attackerPierce = (obj && obj.stats && obj.stats.pierce) ? obj.stats.pierce : 0;
 
     gameInstance.busy = true; let delay = 0, hitCount = 0, reconFound = false; const targets = [];
     for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) { const nr = startR + r, nc = startC + c; if (nr >= 0 && nr < AB && nc >= 0 && nc < AB) targets.push([nr, nc]); }
@@ -509,23 +510,43 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
                 if (covers.length > 0) {
                     let shown = false;
                     covers.forEach(o => {
-                        // 每个单位初始拥有完整的隐身值，如果没被耗尽，则免疫侦查
-                        if (o._stealthLeft === undefined) o._stealthLeft = o.stats ? o.stats.stealth : 0;
+                        // 兜底：如果没传 stats，尝试从 traitsStr 里解析隐身
+                        let baseStealth = 0;
+                        if (o.stats && o.stats.stealth !== undefined) {
+                            baseStealth = o.stats.stealth;
+                        } else if (o.traitsStr && o.traitsStr.includes('隐身')) {
+                            baseStealth = 4; // 默认给 4 级
+                        }
+
+                        if (o._stealthLeft === undefined) o._stealthLeft = baseStealth;
+                        
                         if (o._stealthLeft > 0) {
                             o._stealthLeft--; // 消耗1点隐身
                         } else {
                             shown = true; // 隐身耗尽，显形
                         }
                     });
-                    if (shown) { P.moves[cellKey] = 'recon'; reconFound = true; }
+                    if (shown) { 
+                        P.moves[cellKey] = 'recon'; 
+                        reconFound = true; 
+                    }
                 }
             } else {
                 // ========= 火力伤害判定 =========
                 if (covers.length > 0) {
                     let isArmorBlocked = false;
+                    let armorMsg = '';
+                    
                     covers.forEach(o => {
-                        // 初始化单位的剩余护甲值
-                        if (o._armorLeft === undefined) o._armorLeft = o.stats ? o.stats.armor : 0;
+                        // 兜底：如果没传 stats，尝试从 traitsStr 里解析重甲
+                        let baseArmor = 0;
+                        if (o.stats && o.stats.armor !== undefined) {
+                            baseArmor = o.stats.armor;
+                        } else if (o.traitsStr && o.traitsStr.includes('重甲')) {
+                            baseArmor = 3; 
+                        }
+
+                        if (o._armorLeft === undefined) o._armorLeft = baseArmor;
                         
                         // 计算破甲后的有效护甲
                         const effectiveArmor = Math.max(0, o._armorLeft - attackerPierce);
@@ -533,7 +554,7 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
                         if (effectiveArmor > 0) {
                             isArmorBlocked = true; 
                             o._armorLeft--; // 扣除1点护甲
-                            // 注意：如果这格有护甲，就不算受到真实伤害，不加入 o.hits
+                            armorMsg = `[${o.name}] 护甲抵挡了伤害！剩余护甲: ${o._armorLeft}`;
                         } else {
                             o._armorLeft = 0; // 护甲到底，保持为0
                         }
@@ -541,6 +562,7 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
                     
                     if (isArmorBlocked) {
                         P.moves[cellKey] = 'armor'; // 空心方块
+                        gameInstance.setStatus(armorMsg); // 在状态栏提示
                     } else {
                         P.moves[cellKey] = 'hit';   // 红叉
                         covers.forEach(o => o.hits.add(nr + ',' + nc));
@@ -565,14 +587,18 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
             if (o.placed && o.sunk())
                 gameInstance._sunkPush(P.uid, [{ key: o.key, rot: o.rot || 0, mirror: o.mirror || 0, r: o.r, c: o.c }]);
         gameInstance.busy = false;
+        
+        // 回合判定逻辑
         const usableCols = me.objs.filter(o => o.placed && !o.sunk() && o.patterns && o.patterns.length);
         const allUsed = usableCols.every(o => me._usedCols && me._usedCols.has(o.key));
         const keepTurn = !allUsed;
+        
         if (!keepTurn || !P.alive) { 
             const next = gameInstance.hs.order[(gameInstance.hs.order.indexOf(me) + 1) % gameInstance.hs.order.length]; 
             if (next) next._usedPatterns = new Set(); 
         }
-        gameInstance._hsAfterShot(me, keepTurn && P.alive); gameInstance._hsDrawAll();
+        gameInstance._hsAfterShot(me, keepTurn && P.alive); 
+        gameInstance._hsDrawAll();
     }, delay + 100);
 }
 })(typeof window !== 'undefined' ? window : global);
