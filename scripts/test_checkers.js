@@ -60,20 +60,30 @@ ok(!reach.some(t => t[0] === 0 && t[1] === -4), '不自落原地');
 const r2set = CK.reach(st4, 2, [4, 0]);
 ok(Array.isArray(r2set), '玩家2 reach 正常');
 
-/* 5. 营规: 已入目标营的子不得出营 */
+/* 5. 跳法(照说明): 直线隔子跳+连跳+营内子可动 */
 const st5 = CK.newGame(2);
-// 玩家1 目标营 = targetOf = campIds[0]+3 = 3 (BL); 放一子在 BL 营内
-st5.pieces[2] = CK.campCells(0).map(c => c.slice());   // 对方回自家营, 让开 BL
-const bl = CK.campCells(3);
-st5.pieces[1] = [[bl[0][0], bl[0][1]], [-4, 0], [-4, 1], [-4, 2], [-4, 3],
-  [-4, 4], [-3, 1], [-2, 2], [-1, 3], [0, -4]];
-const r5 = CK.reach(st5, 1, [bl[0][0], bl[0][1]]);
-ok(r5.every(t => CK.inCamp(3, t[0], t[1])), '营内子不出营: ' +
-  r5.length + ' 个落点');
+// 玩家1 目标营 = targetOf = campIds[0]+3 = 0 (上营); 玩家1 在下营(3)
+st5.pieces[2] = CK.campCells(3).map(c => c.slice());   // 对方在下营
+st5.pieces[1] = CK.campCells(0).map(c => c.slice());   // 我方在上营
+const up = CK.campCells(0);
+const r5 = CK.reach(st5, 1, [up[0][0], up[0][1]]);
+ok(Array.isArray(r5), '营内子可动(照说明无禁出限制): ' + r5.length + ' 个落点');
+// 直线隔子跳: 我子(0,-4), 跳板(1,-4), 落(2,-4)
+const st5b = { n: 2, campIds: [0, 3],
+  pieces: { 1: [[0, -4], [-4, 0], [-4, 1], [-4, 2], [-4, 3], [-4, 4],
+    [-3, 1], [-2, 2], [-1, 3], [-1, -4]],
+    2: [[1, -4], [4, 0], [3, 1], [2, 2], [1, 3], [0, 4], [4, -3],
+      [2, -2], [1, -1], [3, -3]] } };
+ok(CK.reach(st5b, 1, [0, -4]).some(t => t[0] === 2 && t[1] === -4),
+  '直线隔子跳(跳板不限色)');
+// 连跳: 加跳板 (3,-4) -> 可达 (4,-4)
+st5b.pieces[2][9] = [3, -4];
+ok(CK.reach(st5b, 1, [0, -4]).some(t => t[0] === 4 && t[1] === -4),
+  '连跳第二段');
 
-/* 6. 胜利检测: 全部入目标营 */
+/* 6. 胜利检测: 全部入目标营(玩家1 目标 = 0 上营) */
 const st6 = CK.newGame(2);
-st6.pieces[1] = CK.campCells(3).map(c => c.slice());
+st6.pieces[1] = CK.campCells(0).map(c => c.slice());
 const r6 = CK.apply(st6, 1, { idx: 0, to: st6.pieces[1][0], from: st6.pieces[1][0] });
 ok(r6.over === true && r6.text.indexOf('玩家1') >= 0, '全部入营判胜');
 

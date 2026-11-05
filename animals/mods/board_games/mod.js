@@ -37,8 +37,15 @@ function btn(txt, fn, css) {
 BG.status = function (msg) {
   if (BG._statusEl) BG._statusEl.textContent = msg;
 };
-BG.redraw = function () {
-  if (BG.sess && BG.ctx) BG.sess.def.draw(BG.ctx, BG.sess);
+BG.statusHTML = function (html, color) {
+  if (!BG._statusEl) return;
+  BG._statusEl.innerHTML = '<span style="color:' + (color || '#ffd37a')
+    + ';font-weight:600">' + html + '</span>';
+};
+BG.redraw = function (over) {
+  if (!BG.sess || !BG.ctx) return;
+  BG.sess.def.draw(BG.ctx, over
+    ? Object.assign({}, BG.sess, { state: over }) : BG.sess);
 };
 /* 画线助手(棋盘网格用) */
 BG.line = function (ctx, x1, y1, x2, y2) {
@@ -63,9 +70,27 @@ BG.openPanel = function (build) {
   BG.panel = p;
   build(inner);
 };
+/* 棋盘自适应: 按视口等比把格子放到最大 */
+BG.fitCanvas = function () {
+  const s = BG.sess;
+  if (!s || !BG.canvas) return;
+  const u = s.def.gridUnits ? s.def.gridUnits(s.opts || {}) : null;
+  if (!u) return;
+  const vw = Math.max(320, window.innerWidth - 48);
+  const vh = Math.max(320, window.innerHeight - 200);
+  const cs = Math.max(18, Math.min(72,
+    Math.floor(Math.min(vw / u.w, vh / u.h))));
+  if (cs === BG.cs) return;
+  BG.cs = cs;
+  const sz = s.def.size(s.opts || {});
+  BG.canvas.width = sz.w;
+  BG.canvas.height = sz.h;
+  BG.redraw();
+};
 BG.closePanel = function () {
   if (!BG.panel) return;
   window.removeEventListener('keydown', BG.panel._esc);
+  window.removeEventListener('resize', BG._fit);
   BG.panel.remove();
   BG.panel = null;
   BG.sess = null;
@@ -185,7 +210,7 @@ BG.setup = function (id) {
 };
 
 /* 对局屏: 画布 + 状态 + 按钮 */
-BG.startGame = function (id, seats, opts) {
+BG.startGame = function (id, seats, opts, seed) {
   const d = BG.games[id];
   opts = opts || {};
   BG.openPanel(inner => {
@@ -194,6 +219,9 @@ BG.startGame = function (id, seats, opts) {
     bar.appendChild(btn('◀ 返回', () => BG.setup(id)));
     bar.appendChild(btn('新局', () => BG.startGame(id, seats, opts)));
     bar.appendChild(btn('悔棋', () => BG.undo()));
+    bar.appendChild(btn('导出棋谱', () => BG.exportRec()));
+    bar.appendChild(btn('回放', () => { if (BG.sess && BG.sess.rec) BG.replayOpen(BG.sess.rec); }));
+    bar.appendChild(btn('导入棋谱', () => BG.importRec()));
     BG._statusEl = mk('div', 'flex:1;color:#ffd37a;font-size:15px;');
     bar.appendChild(BG._statusEl);
     inner.appendChild(bar);
@@ -209,10 +237,22 @@ BG.startGame = function (id, seats, opts) {
     BG.sess = { def: d, seats: ss, cur: 0, over: false, history: [],
       opts };
     BG.sess.state = d.newGame(ss.length, opts);
+    if (seed) {                            // 分支: 继承盘面, 落子入分支段
+      BG.sess.state = JSON.parse(JSON.stringify(seed.state));
+      BG.sess.cur = seed.cur;
+      BG.sess.over = seed.over || false;
+      BG.sess.rec = seed.branch;
+      BG.sess.branch = seed.branch;
+      BG.sess.seed = seed;
+    } else BG.sess.rec = BG.recNew(id, ss.length, seats, opts);
     BG.canvas = cv;
     BG.ctx = cv.getContext('2d');
     const sz = d.size(opts);
     cv.width = sz.w; cv.height = sz.h;
+    window.removeEventListener('resize', BG._fit);
+    BG._fit = BG.fitCanvas;
+    window.addEventListener('resize', BG._fit);
+    BG.fitCanvas();                          // 开局即按视口撑满
     BG.redraw();
     cv.onclick = e => BG.onClick(e);
     BG.afterMove(false);
@@ -226,6 +266,8 @@ BG.undo = function () {
     s.state = JSON.parse(snap.state);
     s.cur = snap.cur;
     s.over = snap.over;
+    const sink = s.branch || s.rec;        // 悔棋: 记谱同步回退
+    if (sink && sink.moves.length) sink.moves.pop();
   };
   pop();
   while (s.seats[s.cur].kind === 'AI' && s.history.length) pop();
@@ -234,40 +276,139 @@ BG.undo = function () {
 };
 BG.onClick = function (e) {
   const s = BG.sess;
-  if (!s || s.over || BG._busy) return;
+  if (!s || s.over || BG._busy || s._replay) return;
   if (s.seats[s.cur].kind !== 'H') { BG.status('轮到电脑思考…'); return; }
   const rect = BG.canvas.getBoundingClientRect();
   const scale = BG.canvas.width / rect.width;
   const mv = s.def.click(s, s.cur + 1, (e.clientX - rect.left) * scale,
     (e.clientY - rect.top) * scale);
-  if (!mv) return;
+  if (!mv) { BG.redraw(); return; }   // 选中/换选/取消: 立即重绘出点位
   BG.applyMove(mv.mv !== undefined ? mv.mv : mv, true);
 };
 BG.applyMove = function (mv, byHuman) {
   const s = BG.sess;
   s.history.push({ state: JSON.stringify(s.state), cur: s.cur, over: s.over });
-  const res = s.def.apply(s.state, s.cur + 1, mv) || {};
-  s.cur = (res.next != null) ? res.next
-    : (s.cur + 1) % s.seats.length;
-  if (res.over) { s.over = res; }
-  BG.redraw();
-  BG.afterMove(true);
+  const mover = s.cur + 1;
+  const sink = s.branch || s.rec;          // 分支优先, 否则主录制
+  if (sink) sink.moves.push({ p: mover, mv: JSON.parse(JSON.stringify(mv)) });
+  /* 状态变化延后到动画播完: 动画期间盘面仍是走子前,
+     由 pxAt.draw 画移动中的棋子本身 —— 不会出现两个棋子/吞子 */
+  const finish = () => {
+    const res = s.def.apply(s.state, mover, mv) || {};
+    s.cur = (res.next != null) ? res.next
+      : (s.cur + 1) % s.seats.length;
+    if (res.over) { s.over = res; }
+    BG._busy = false;
+    BG.redraw();
+    BG.afterMove(true);
+  };
+  const anim = s.def.pxAt ? s.def.pxAt(s.state, mv, mover) : null;
+  if (anim && anim.to && anim.draw && BG.ctx && !s.over) {
+    BG._busy = true;                       // 动画期间锁输入
+    BG.flyPiece(anim, BG.hiddenState(s, mv), finish);
+  } else finish();
+};
+/* 动画期盘面: 原位置棋子消失(克隆盘上隐藏), 落子由 finish 时出现 */
+BG.hiddenState = function (s, mv) {
+  const from = Array.isArray(mv) ? [mv[0], mv[1]] : mv.from;
+  if (!from) return s.state;
+  const st = Object.assign({}, s.state);
+  if (s.state.bd) {
+    st.bd = s.state.bd.map(row => row.slice());
+    if (st.bd[from[0]]) st.bd[from[0]][from[1]] = null;
+  }
+  if (s.state.pieces) {                    // 跳棋: 子移出画外
+    const pl = s.cur + 1;
+    st.pieces = {};
+    for (const k in s.state.pieces)
+      st.pieces[k] = s.state.pieces[k].slice();
+    const idx = st.pieces[pl].findIndex(p =>
+      p[0] === from[0] && p[1] === from[1]);
+    if (idx >= 0) st.pieces[pl][idx] = [-99, -99];
+  }
+  return st;
+};
+/* 先慢后快最后慢(三次缓入缓出)的棋子动画 —— 画棋子本身 */
+BG.easeInOut = t =>
+  t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+BG.flyPiece = function (anim, hideState, done) {
+  const ctx = BG.ctx;
+  if (!ctx) { done(); return; }
+  const T0 = Date.now(), DUR = anim.dur || 380;
+  const step = () => {
+    if (!BG.sess) { done(); return; }      // 面板被关/换局即止
+    const t = Math.min(1, (Date.now() - T0) / DUR);
+    const e = BG.easeInOut(t);
+    BG.redraw(hideState);                  // 原位置棋子已消失
+    ctx.save();
+    if (anim.path && anim.path.length > 1) { // 航点路径: 按弧长推进
+      const segs = [];
+      let total = 0;
+      for (let i = 1; i < anim.path.length; i++) {
+        const L = Math.hypot(anim.path[i][0] - anim.path[i - 1][0],
+          anim.path[i][1] - anim.path[i - 1][1]);
+        segs.push(L); total += L;
+      }
+      let dist = total * e, i = 0;
+      while (i < segs.length - 1 && dist > segs[i]) { dist -= segs[i]; i++; }
+      const t = segs[i] ? dist / segs[i] : 0;
+      anim.draw(ctx, anim.path[i][0] + (anim.path[i + 1][0]
+        - anim.path[i][0]) * t,
+        anim.path[i][1] + (anim.path[i + 1][1] - anim.path[i][1]) * t, 1);
+    } else if (anim.from) {                  // 滑行: 起点->终点
+      const gx = anim.from[0] + (anim.to[0] - anim.from[0]) * e;
+      const gy = anim.from[1] + (anim.to[1] - anim.from[1]) * e;
+      anim.draw(ctx, gx, gy, 1);
+    } else {                                 // 落子: 原位淡入+缩到位
+      ctx.globalAlpha = e;
+      anim.draw(ctx, anim.to[0], anim.to[1], 1 + 0.3 * (1 - e));
+    }
+    ctx.restore();
+    if (t < 1) setTimeout(step, 16);
+    else done();
+  };
+  step();
+};
+/* 胜利奖杯动画(DOM 覆盖层, 轮战同款飞奖杯风格) */
+BG.trophy = function () {
+  const cv = BG.canvas;
+  if (!cv || typeof document === 'undefined') return;
+  const r = cv.getBoundingClientRect();
+  const el = document.createElement('div');
+  el.setAttribute('data-mod-ui', 'board_games');
+  el.style.cssText = 'position:fixed;z-index:1500;font-size:64px;'
+    + 'pointer-events:none;left:' + (r.left + r.width / 2 - 32) + 'px;'
+    + 'top:' + (r.top + r.height / 2 - 40) + 'px;'
+    + 'transition:transform 1.2s cubic-bezier(.2,.8,.3,1),opacity 1.2s;';
+  el.textContent = '🏆';
+  document.body.appendChild(el);
+  const up = () => {
+    el.style.transform = 'translateY(-120px) scale(1.4) rotate(8deg)';
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(up);
+  else setTimeout(up, 30);
+  setTimeout(() => { el.style.opacity = '0'; }, 1500);
+  setTimeout(() => el.remove(), 3000);
 };
 BG.afterMove = function (played) {
   const s = BG.sess;
   if (!s) return;
   if (s.over) {
-    BG.status(s.over.text || '对局结束');
+    const t = s.over.text || '对局结束';
+    let col = '#ffd37a';
+    const mw = /玩家(\d+)/.exec(t);
+    if (mw && s.seats[+mw[1] - 1]) col = s.seats[+mw[1] - 1].color;
+    else if (/平/.test(t)) col = '#9aa7b5';
+    BG.statusHTML('对局结束 · ' + t, col);
+    if (s.over.over) BG.trophy();          // 胜利: 奖杯动画
     return;
   }
   const seat = s.seats[s.cur];
   BG.status('第 ' + (s.history.length + 1) + ' 步 · 轮到 '
     + seat.label + (seat.kind === 'AI' ? '(思考中…)' : ''));
-  if (seat.kind === 'AI') {
+  if (seat.kind === 'AI' && !BG.replay) {
     BG._busy = true;
-    const delay = { newbie: 1400, easy: 700, normal: 350, hard: 120,
-      lv1: 1000, lv2: 700, lv3: 400, lv4: 200, lv5: 100 }[BG.diff] || 350;
-    setTimeout(() => {
+    const run = () => {
       if (!BG.sess || BG.sess.over) { BG._busy = false; return; }
       let mv = null;
       try { mv = s.def.aiMove(s.state, s.cur + 1, BG.diff); }
@@ -275,9 +416,223 @@ BG.afterMove = function (played) {
       BG._busy = false;
       if (!mv) { BG.status('AI 无子可走, 跳过'); s.cur = (s.cur + 1) % s.seats.length; BG.afterMove(false); return; }
       BG.applyMove(mv, false);
-    }, delay);
+    };
+    // 全 AI 对局同样逐手延时: 每手动画完整播放后再走下一手,
+    // 修复全 AI 时上一手动画被下一手立即覆盖(播放不完全)的 bug
+    if (BG._aiTO) clearTimeout(BG._aiTO);
+    BG._aiTO = setTimeout(run, 420);
   }
 };
+/* ---- 对局录制 / 回放 / 分支 ---- */
+BG.recNew = function (id, n, seats, opts) {
+  return { v: 1, game: id, n,
+    seats: seats.slice(),
+    opts: JSON.parse(JSON.stringify(opts || {})),
+    moves: [], branches: [] };
+};
+/* 重放前 upto 步得到盘面(主录制; 分支各自成段) */
+BG.replayState = function (rec, upto) {
+  const d = BG.games[rec.game];
+  const st = d.newGame(rec.n, rec.opts);
+  let cur = 0, over = null;
+  for (let i = 0; i < upto && i < rec.moves.length; i++) {
+    const m = rec.moves[i];
+    if (m.p !== cur + 1) break;            // 顺序不符(异构段): 停
+    const r = d.apply(st, m.p, m.mv) || {};
+    if (r.over) { over = r; break; }
+    cur = (cur + 1) % rec.n;
+  }
+  return { state: st, cur, over };
+};
+BG.replayOpen = function (rec) {
+  BG.replay = { rec, i: 0 };
+  BG.replayDraw();
+};
+BG.replayDraw = function () {
+  const R = BG.replay;
+  if (!R) return;
+  BG.openPanel(inner => {
+    const bar = mk('div', 'display:flex;gap:8px;flex-wrap:wrap;'
+      + 'align-items:center;margin-bottom:10px;');
+    bar.appendChild(btn('◀ 返回', () => { BG.replay = null; BG.setup(R.rec.game); }));
+    bar.appendChild(btn('⏮', () => { R.i = 0; BG.replayDraw(); }));
+    bar.appendChild(btn('◀', () => { if (R.i > 0) R.i--; BG.replayDraw(); }));
+    bar.appendChild(btn('▶ 动画', () => BG.replayStep(true)));
+    bar.appendChild(btn('▶', () => BG.replayStep(false)));
+    bar.appendChild(btn('⏩', () => { R.i = R.rec.moves.length; BG.replayDraw(); }));
+    bar.appendChild(btn('加分支', () => BG.replayBranch()));
+    // 分支席位: 每席 人/机 可切(接管某方, 其余席可分别指定)
+    R.rec.seats.forEach((k, i) => {
+      bar.appendChild(btn('P' + (i + 1) + (k === 'H' ? '人' : '机'), () => {
+        const ns = R.rec.seats.slice();
+        ns[i] = ns[i] === 'H' ? 'AI' : 'H';
+        BG.branchStart(R.rec, R.i, ns);
+      }));
+    });
+    /* 步数状态: 可点击 -> 输入框 + 转到(0~m, 回车/按钮跳转) */
+    const stWrap = mk('div', 'flex:1;display:flex;align-items:center;gap:6px;');
+    const stTxt = mk('span', 'color:#ffd37a;font-size:15px;cursor:pointer;',
+      '回放');
+    stTxt.title = '点击输入步数跳转';
+    stWrap.appendChild(stTxt);
+    const gotoRow = mk('span', 'display:none;align-items:center;gap:4px;');
+    const inp = mk('input', 'width:72px;background:#0d1826;'
+      + 'border:1px solid #3a5570;border-radius:6px;color:#cdd8e4;'
+      + 'padding:2px 6px;font-size:14px;');
+    inp.type = 'number';
+    inp.min = 0;
+    const goBtn = btn('转到', () => {
+      const v = parseInt(inp.value, 10);
+      if (isNaN(v)) return;
+      R.i = Math.max(0, Math.min(R.rec.moves.length, v));
+      stTxt.style.display = '';
+      gotoRow.style.display = 'none';
+      BG.replayPaint();
+    });
+    gotoRow.appendChild(inp);
+    gotoRow.appendChild(goBtn);
+    stWrap.appendChild(gotoRow);
+    stTxt.onclick = () => {
+      stTxt.style.display = 'none';
+      gotoRow.style.display = 'flex';
+      inp.value = String(R.i);
+      inp.focus();
+    };
+    inp.onkeydown = e => {
+      e.stopPropagation();
+      if (e.key === 'Enter') goBtn.onclick();
+      else if (e.key === 'Escape') {
+        stTxt.style.display = '';
+        gotoRow.style.display = 'none';
+      }
+    };
+    bar.appendChild(stWrap);
+    BG._statusEl = stTxt;
+    inner.appendChild(bar);
+    const cv = mk('canvas', 'background:#e8c88f;border-radius:8px;'
+      + 'max-width:100%;touch-action:none;');
+    cv.id = 'bgCanvas';
+    cv.setAttribute('data-mod-ui', 'board_games');
+    inner.appendChild(cv);
+    BG.canvas = cv;
+    BG.ctx = cv.getContext('2d');
+    const d = BG.games[R.rec.game];
+    const sz = d.size(R.rec.opts);
+    cv.width = sz.w; cv.height = sz.h;
+    BG.fitCanvas();
+    BG.replayPaint();
+    /* 快捷键: ←/→ 单步, 空格=动画步进, Ctrl+←/→ 首末, Esc 返回 */
+    window.removeEventListener('keydown', BG.panel._esc);
+    const key = e => {
+      if (!BG.replay) return;
+      if (e.key === 'ArrowLeft' && e.ctrlKey) {
+        R.i = 0; BG.replayPaint(); e.preventDefault();
+      } else if (e.key === 'ArrowRight' && e.ctrlKey) {
+        R.i = R.rec.moves.length; BG.replayPaint(); e.preventDefault();
+      } else if (e.key === 'ArrowLeft') {
+        if (R.i > 0) R.i--; BG.replayPaint(); e.preventDefault();
+      } else if (e.key === 'ArrowRight') {
+        if (R.i < R.rec.moves.length) R.i++; BG.replayPaint();
+        e.preventDefault();
+      } else if (e.key === ' ') {
+        BG.replayStep(true); e.preventDefault();
+      } else if (e.key === 'Escape') {
+        window.removeEventListener('keydown', key);
+        BG.replay = null;
+        BG.setup(R.rec.game);
+      }
+    };
+    window.addEventListener('keydown', key);
+    BG.panel._esc = key;                   // closePanel 摘监听走同一句柄
+  });
+};
+BG.replayPaint = function () {
+  const R = BG.replay;
+  if (!R) return;
+  const r = BG.replayState(R.rec, R.i);
+  const d = BG.games[R.rec.game];
+  const ss = R.rec.seats.map((k, i) => ({
+    kind: k, label: k === 'H' ? '玩家' + (i + 1) : '电脑' + (i + 1),
+    color: PCOLOR[i % PCOLOR.length] }));
+  BG.sess = { def: d, seats: ss, cur: r.cur, over: r.over,
+    state: r.state, history: [], opts: R.rec.opts, _replay: true };
+  BG.redraw();
+  const tail = r.over ? ' · ' + (r.over.text || '已结束') : '';
+  BG.statusHTML('回放 ' + R.i + '/' + R.rec.moves.length + ' 步' + tail,
+    r.over ? '#9aa7b5' : '#ffd37a');
+};
+BG.replayStep = function (animated) {
+  const R = BG.replay;
+  if (!R || R.i >= R.rec.moves.length) return;
+  const m = R.rec.moves[R.i];
+  const pre = BG.replayState(R.rec, R.i);
+  R.i++;
+  if (animated && BG.ctx) {
+    const d = BG.games[R.rec.game];
+    const anim = d.pxAt(pre.state, m.mv, m.p);
+    if (anim && anim.draw) {
+      BG.flyPiece(anim, BG.hiddenState(BG.sess, m.mv), () => BG.replayPaint());
+      return;
+    }
+  }
+  BG.replayPaint();
+};
+/* 分支: 从回放第 i 步接管续走(默认全员手动, 可逐席切人/机) */
+BG.replayBranch = function () {
+  const R = BG.replay;
+  if (!R) return;
+  BG.branchStart(R.rec, R.i, R.rec.seats.map(() => 'H'));
+};
+BG.branchStart = function (rec, atMove, seats) {
+  const r = BG.replayState(rec, atMove);
+  const b = BG.recBranch(rec, atMove);
+  BG.replay = null;
+  BG.startGame(rec.game, seats, rec.opts,
+    { state: r.state, cur: r.cur, over: r.over, branch: b });
+};
+BG.recBranch = function (rec, atMove) {
+  const b = { atMove, moves: [] };
+  rec.branches.push(b);
+  Object.defineProperty(b, 'parent', { value: rec, enumerable: false });
+  return b;
+};
+BG.exportRec = function () {
+  const s = BG.sess;
+  if (!s || !s.rec) { BG.status('无录制'); return; }
+  const top = s.rec.parent || s.rec;       // 分支中也导出顶层(含全部分支)
+  const data = JSON.stringify(top);
+  if (typeof document === 'undefined' || !document.createElement) {
+    BG.status('棋谱: ' + data);
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+  a.download = s.rec.game + '-' + Date.now() + '.rec.json';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 200);
+  BG.status('已导出 ' + s.rec.moves.length + ' 步');
+};
+BG.importRec = function () {
+  if (typeof document === 'undefined' || !document.createElement) return;
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = '.json,application/json';
+  inp.onchange = () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      try { BG.replayOpen(JSON.parse(rd.result)); }
+      catch (e) { BG.status('导入失败: ' + e.message); }
+    };
+    rd.readAsText(f);
+  };
+  document.body.appendChild(inp);
+  inp.click();
+  setTimeout(() => inp.remove(), 500);
+};
+
 BG.injectBtn = function () {
   if (document.getElementById('boardGamesBtn')) return;
   const b = mk('button', 'position:fixed;left:8px;top:120px;z-index:630;'
@@ -298,6 +653,10 @@ BG.games = {};
 BG.games.gomoku = {
   name: '五子棋', icon: '⚫', min: 2, max: 2,
   sizes: [9, 13, 15],
+  gridUnits(o) {
+    const n = (o && o.size) || 15;
+    return { w: n + 1.2, h: n + 1.6 };
+  },
   size(opts) {
     const n = (opts && opts.size) || 15;
     return { w: n * BG.cs + 40, h: n * BG.cs + 56 };
@@ -332,6 +691,19 @@ BG.games.gomoku = {
     for (const row of st.bd) for (const v of row) if (!v) { full = false; break; }
     if (full) return { over: true, text: '棋盘已满, 和棋' };
     return {};
+  },
+  pxAt(st, mv, pl) {
+    const cs = BG.cs, x = 20 + mv[1] * cs, y = 20 + mv[0] * cs;
+    const p = pl || 1;
+    return { to: [x, y],
+      draw: (ctx, dx, dy) => {
+        ctx.beginPath();
+        ctx.arc(dx, dy, cs * 0.42, 0, 7);
+        ctx.fillStyle = p === 1 ? '#111' : '#fff';
+        ctx.fill();
+        ctx.strokeStyle = '#555';
+        ctx.stroke();
+      } };                              // 无 from: 原位淡入缩放
   },
   click(s, pl, x, y) {
     const n = s.state.n;
@@ -413,8 +785,9 @@ BG.games.gomoku = {
     }
     if (!cands.length) return [Math.floor(n / 2), Math.floor(n / 2)];
     cands.sort((a, b) => b.sc - a.sc);
-    // 难度=失误率(参考 missRate 思想): 简单 55% 概率随手一手
-    if (diff === 'easy' && Math.random() < 0.55)
+    /* missRate 阶梯(照抄参考 gomokuAI.worker): .55/.25/0 */
+    const miss = diff === 'easy' ? 0.55 : diff === 'normal' ? 0.25 : 0;
+    if (Math.random() < miss)
       return cands[Math.floor(Math.random() * cands.length)].mv;
     return cands[0].mv;          // 普通/困难: 最优(困难另加思考提速)
   },
@@ -425,6 +798,7 @@ BG.games.xiangqi = {
   name: '中国象棋', icon: '炮', min: 2, max: 2,
   diffs: [['newbie', '新手'], ['easy', '简单'], ['normal', '中等'],
     ['hard', '困难']],
+  gridUnits() { return { w: 9 + 1.7, h: 10 + 2 }; },
   CHAR: {
     1: { K: '帅', A: '仕', E: '相', H: '马', R: '车', C: '炮', P: '兵' },
     2: { K: '将', A: '士', E: '象', H: '马', R: '车', C: '炮', P: '卒' }
@@ -556,11 +930,31 @@ BG.games.xiangqi = {
     const cap = st.bd[mv[2]][mv[3]];
     st.bd[mv[2]][mv[3]] = q;
     st.bd[mv[0]][mv[1]] = null;
+    st.last = { from: [mv[0], mv[1]], to: [mv[2], mv[3]] };
     const res = {};
     if (cap && cap.t === 'K') res.over = pl;
     else if (!this.legalMoves(st, 3 - pl).length) res.over = pl;  // 绝杀/困毙
     else if (this.inCheck(st, 3 - pl)) res.text = '将军!';
+    st.checkInfo = this.inCheck(st, 3 - pl)
+      ? this.checkInfo(st, 3 - pl) : null;
     return res;
+  },
+  /* 将军信息: 被将军方的王 + 所有正在将军的子(描红边用) */
+  checkInfo(st, side) {
+    let kr = -1, kc = -1;
+    for (let r = 0; r < 10; r++) for (let c = 0; c < 9; c++) {
+      const q = st.bd[r][c];
+      if (q && q.t === 'K' && q.p === side) { kr = r; kc = c; }
+    }
+    if (kr < 0) return null;
+    const attackers = [];
+    for (let r = 0; r < 10; r++) for (let c = 0; c < 9; c++) {
+      const q = st.bd[r][c];
+      if (!q || q.p === side) continue;
+      for (const m of this.genPiece(st, r, c))
+        if (m[0] === kr && m[1] === kc) { attackers.push([r, c]); break; }
+    }
+    return attackers.length ? { king: [kr, kc], attackers } : null;
   },
   click(s, pl, pr, pc) {
     const st = s.state;
@@ -581,6 +975,39 @@ BG.games.xiangqi = {
       st.legal = this.legalMoves(st, pl).filter(m => m[0] === r && m[1] === c);
     } else { st.sel = null; st.legal = null; }
     return null;
+  },
+  pxAt(st, mv, pl) {
+    const cs = BG.cs, ox = 30, oy = 30, G = BG.games.xiangqi;
+    const q = st.bd[mv[0]][mv[1]];         // 走子前: 子在起点
+    if (!q) return null;
+    const edge = q.p === 1 ? '#a03020' : '#2b2b2b';
+    return {
+      dur: 100,                            // 动画 0.1 秒
+      from: [ox + mv[1] * cs, oy + mv[0] * cs],
+      to: [ox + mv[3] * cs, oy + mv[2] * cs],
+      draw: (ctx, x, y) => {
+        ctx.beginPath();
+        ctx.arc(x, y, cs * 0.44, 0, 7);
+        ctx.fillStyle = q.p === 1 ? '#f7ecd4' : '#e6c795';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = edge;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x, y, cs * 0.33, 0, 7);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = edge;
+        ctx.font = 'bold ' + Math.round(cs * 0.46) +
+          'px KaiTi,SimHei,"Microsoft YaHei",serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(G.CHAR[q.p][q.t], x, y + 1);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.lineWidth = 1;
+      }
+    };
   },
   rr(pr) { return Math.max(0, Math.min(9, Math.round((pr - 30) / BG.cs))); },
   cc(pc) { return Math.max(0, Math.min(8, Math.round((pc - 30) / BG.cs))); },
@@ -623,7 +1050,7 @@ BG.games.xiangqi = {
       if (!q) continue;
       const x = ox + c * cs, y = oy + r * cs;
       const face = q.p === 1 ? '#f7ecd4' : '#e6c795';
-      const edge = q.p === 1 ? '#a03020' : '#204060';
+      const edge = q.p === 1 ? '#a03020' : '#2b2b2b';
       ctx.beginPath();
       ctx.arc(x, y, cs * 0.44, 0, 7);
       ctx.fillStyle = face;
@@ -645,15 +1072,53 @@ BG.games.xiangqi = {
       ctx.textBaseline = 'alphabetic';
       ctx.lineWidth = 1;
     }
+    if (st.last) {                          // 上一步: 终点银边+起点白点
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.arc(ox + st.last.from[1] * cs, oy + st.last.from[0] * cs,
+        cs * 0.13, 0, 7);
+      ctx.fill();
+      ctx.strokeStyle = '#c9cdd6';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(ox + st.last.to[1] * cs, oy + st.last.to[0] * cs,
+        cs * 0.4, 0, 7);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+    if (st.checkInfo) {                     // 将军: 王+所有将军子描红边
+      ctx.strokeStyle = '#e6392e';
+      ctx.lineWidth = 3;
+      for (const p of [st.checkInfo.king, ...st.checkInfo.attackers]) {
+        ctx.beginPath();
+        ctx.arc(ox + p[1] * cs, oy + p[0] * cs, cs * 0.5, 0, 7);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 1;
+    }
     if (st.sel) {
       ctx.strokeStyle = '#20c040';
       ctx.lineWidth = 3;
       ctx.strokeRect(ox + st.sel[1] * cs - cs * 0.46, oy + st.sel[0] * cs - cs * 0.46, cs * 0.92, cs * 0.92);
       ctx.fillStyle = 'rgba(32,192,64,0.25)';
       for (const m of st.legal || []) {
-        ctx.beginPath();
-        ctx.arc(ox + m[3] * cs, oy + m[2] * cs, cs * 0.15, 0, 7);
-        ctx.fill();
+        const cap = st.bd[m[2]][m[3]];
+        if (cap) {                            // 可吃: 红框
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#e6392e';
+          ctx.strokeRect(ox + m[3] * cs - cs * 0.46,
+            oy + m[2] * cs - cs * 0.46, cs * 0.92, cs * 0.92);
+          ctx.lineWidth = 1;
+        } else {                              // 空位: 白点绿圈
+          ctx.beginPath();
+          ctx.arc(ox + m[3] * cs, oy + m[2] * cs, cs * 0.18, 0, 7);
+          ctx.fillStyle = 'rgba(240,255,240,0.9)';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#20a040';
+          ctx.stroke();
+          ctx.lineWidth = 1;
+        }
       }
       ctx.lineWidth = 1;
     }
@@ -661,80 +1126,136 @@ BG.games.xiangqi = {
 };
 
 /* ---- AI(极小极大+alpha-beta, 吃子优先排序, 限时保底) ---- */
+/* ---- 象棋 AI(照抄参考引擎架构: 迭代加深 negamax+静态搜+杀手/历史排序+PST, 自有变量) ---- */
 BG.games.xiangqi.aiMove = function (st, pl, diff) {
-  const G = BG.games.xiangqi, T0 = Date.now(), bd = st.bd;
-  /* 难度配置: { 搜索深度, 失误率 } —— 新手浅搜高失误 */
-  const CFG = { newbie: { d: 1, m: 0.55 }, easy: { d: 2, m: 0.3 },
-    normal: { d: 2, m: 0 }, hard: { d: 3, m: 0 } };
+  const G = BG.games.xiangqi, T0 = Date.now();
+  /* 难度配置(照抄参考 ut 表): { maxDepth, timeoutMs, missRate } */
+  const CFG = { newbie: { d: 1, t: 80, m: 0.55 },
+    easy: { d: 2, t: 150, m: 0 }, normal: { d: 4, t: 400, m: 0 },
+    hard: { d: 8, t: 1000, m: 0 } };
   const cfg = CFG[diff] || CFG.normal;
-  const genAll = (b, side) => {
-    const out = [], wrap = { bd: b };
-    for (let r = 0; r < 10; r++) for (let c = 0; c < 9; c++) {
-      const q = b[r][c];
-      if (q && q.p === side)
-        for (const m of G.genPiece(wrap, r, c)) out.push([r, c, m[0], m[1]]);
+  const legal = G.legalMoves(st, pl);
+  if (!legal.length) return null;
+  if (cfg.m > 0 && Math.random() < cfg.m)          // missRate: 随手一手
+    return legal[Math.floor(Math.random() * legal.length)];
+  const bd = st.bd.map(row => row.slice());        // 克隆盘搜索
+  /* 子力与位置分(参考同源数值) */
+  const BASE = { K: 10000, A: 200, E: 200, H: 400, R: 900, C: 450, P: 100 };
+  const posBonus = (q, r, c) => {
+    if (q.t === 'P') {
+      const adv = q.p === 1 ? (4 - r) : (r - 5);   // 过河越深越好
+      return (adv > 0 ? 30 + adv * 20 : -10)
+        + (c >= 3 && c <= 5 ? 10 : 0);
     }
-    return out;
+    if (q.t === 'H' || q.t === 'C')
+      return 20 - Math.abs(c - 4) * 4 - Math.abs(r - 4.5) * 3;
+    if (q.t === 'R') return 10 - Math.abs(c - 4) * 3;
+    return 0;
   };
-  const kingPos = (b, side) => {
-    for (let r = 0; r < 10; r++) for (let c = 0; c < 9; c++) {
-      const q = b[r][c];
-      if (q && q.t === 'K' && q.p === side) return [r, c];
-    }
-    return null;
-  };
-  const evalBd = (b, side) => {
+  const evalBd = () => {
     let v = 0;
     for (let r = 0; r < 10; r++) for (let c = 0; c < 9; c++) {
-      const q = b[r][c];
-      if (q) v += (q.p === side ? 1 : -1) * G.VAL[q.t];
+      const q = bd[r][c];
+      if (!q) continue;
+      const s = BASE[q.t] + posBonus(q, r, c);
+      v += q.p === pl ? s : -s;
     }
     return v;
   };
-  const search = (b, side, depth, alpha, beta) => {
-    if (Date.now() - T0 > 1600) throw 'TIME';
-    if (!kingPos(b, side)) return -100000;
-    if (!kingPos(b, 3 - side)) return 100000;
-    if (depth === 0) return evalBd(b, side);
-    const ms = genAll(b, side);
-    ms.sort((x, y) => {
-      const qx = b[x[2]][x[3]], qy = b[y[2]][y[3]];
-      return (qy ? G.VAL[qy.t] : 0) - (qx ? G.VAL[qx.t] : 0);
-    });
+  const inCheck = side => G.inCheck({ bd }, side);
+  /* 生成 side 的伪合法着(吃王即终局由评分处理) */
+  const genSide = side => {
+    const out = [];
+    for (let r = 0; r < 10; r++) for (let c = 0; c < 9; c++) {
+      const q = bd[r][c];
+      if (q && q.p === side)
+        for (const t of G.genPiece({ bd }, r, c)) out.push([r, c, t[0], t[1]]);
+    }
+    return out;
+  };
+  const capVal = m => bd[m[2]][m[3]] ? BASE[bd[m[2]][m[3]].t] : 0;
+  const sortMoves = (ms, depth, hist, killers) => {
+    const key = m => {
+      const k = m.join(',');
+      if (killers[depth]) {
+        if (killers[depth][0] && killers[depth][0].join() === k) return 5e6;
+        if (killers[depth][1] && killers[depth][1].join() === k) return 4e6;
+      }
+      return capVal(m) * 100 - (bd[m[0]][m[1]]
+        ? BASE[bd[m[0]][m[1]].t] / 10 : 0) + (hist[k] || 0);
+    };
+    ms.sort((a, b) => key(b) - key(a));
+    return ms;
+  };
+  const doMv = m => {
+    const q = bd[m[0]][m[1]], cap = bd[m[2]][m[3]];
+    bd[m[2]][m[3]] = q; bd[m[0]][m[1]] = null;
+    return cap;
+  };
+  const undoMv = (m, cap) => {
+    bd[m[0]][m[1]] = bd[m[2]][m[3]];
+    bd[m[2]][m[3]] = cap;
+  };
+  /* 静态搜: 只延伸吃子, 站稳分先 */
+  const quiesce = (alpha, beta, side) => {
+    const stand = side === pl ? evalBd() : -evalBd();
+    if (stand >= beta) return beta;
+    if (stand > alpha) alpha = stand;
+    const caps = sortMoves(genSide(side).filter(m => bd[m[2]][m[3]]), 0, {}, []);
+    for (const m of caps) {
+      const cap = doMv(m);
+      const v = -quiesce(-beta, -alpha, 3 - side);
+      undoMv(m, cap);
+      if (v >= beta) return beta;
+      if (v > alpha) alpha = v;
+    }
+    return alpha;
+  };
+  const killers = [], hist = {};
+  const negamax = (depth, alpha, beta, side, ply) => {
+    if (Date.now() - T0 > cfg.t) throw 'TIME';
+    if (!bd.some(row => row.some(q => q && q.t === 'K' && q.p === side)))
+      return -100000 + ply;                       // 被吃王
+    if (depth === 0) return quiesce(alpha, beta, side);
+    const ms = sortMoves(genSide(side), ply, hist, killers);
     let best = -Infinity;
     for (const m of ms) {
-      const q = b[m[0]][m[1]];
-      b[m[2]][m[3]] = q; b[m[0]][m[1]] = null;
-      const v = -search(b, 3 - side, depth - 1, -beta, -alpha);
-      b[m[0]][m[1]] = q; b[m[2]][m[3]] = null;
+      const cap = doMv(m);
+      const v = -negamax(depth - 1, -beta, -alpha, 3 - side, ply + 1);
+      undoMv(m, cap);
       if (v > best) best = v;
       if (best > alpha) alpha = best;
-      if (alpha >= beta) break;
+      if (alpha >= beta) {                        // 截断: 记杀手/历史
+        if (!cap) {
+          killers[ply] = killers[ply] || [null, null];
+          if (!killers[ply][0] || killers[ply][0].join() !== m.join()) {
+            killers[ply][1] = killers[ply][0]; killers[ply][0] = m;
+          }
+          const k = m.join(',');
+          hist[k] = (hist[k] || 0) + depth * depth;
+        }
+        break;
+      }
     }
     return best;
   };
-  const legal = G.legalMoves(st, pl);
-  if (!legal.length) return null;
-  let bestMv = legal[0], bestV = -Infinity;
-  // 难度=失误率: 简单 55% 概率随手一手
-  if (Math.random() < cfg.m)
-    return legal[Math.floor(Math.random() * legal.length)];
-  legal.sort((x, y) => {
-    const qx = bd[x[2]][x[3]], qy = bd[y[2]][y[3]];
-    return (qy ? G.VAL[qy.t] : 0) - (qx ? G.VAL[qx.t] : 0);
-  });
-  for (const m of legal) {
-    const q = bd[m[0]][m[1]];
-    bd[m[2]][m[3]] = q; bd[m[0]][m[1]] = null;
-    let v;
-    try { v = -search(bd, 3 - pl, depth, -Infinity, Infinity); }
-    catch (e) {
-      bd[m[0]][m[1]] = q; bd[m[2]][m[3]] = null;
-      break;                                  // 超时: 用已评估的最优
+  /* 迭代加深: 逐层搜, 超时保留上一完整层最优 */
+  let bestMv = legal[0];
+  sortMoves(legal, 0, hist, killers);
+  try {
+    for (let d = 1; d <= cfg.d; d++) {
+      let alpha = -Infinity, bestThis = null;
+      for (const m of legal) {
+        const cap = doMv(m);
+        const v = -negamax(d - 1, -Infinity, -alpha, 3 - pl, 1);
+        undoMv(m, cap);
+        if (v > alpha) { alpha = v; bestThis = m; }
+      }
+      if (bestThis) bestMv = bestThis;            // 该层完整才算数
+      /* 上层最优排前, 加速下层 */
+      legal.sort((a, b) => (a === bestMv ? -1 : 0) - (b === bestMv ? -1 : 0));
     }
-    bd[m[0]][m[1]] = q; bd[m[2]][m[3]] = null;
-    if (v > bestV) { bestV = v; bestMv = m; }
-  }
+  } catch (e) { if (e !== 'TIME') throw e; }      // 超时: 用上一完整层
   return bestMv;
 };
 
@@ -743,6 +1264,7 @@ BG.games.chess = {
   name: '国际象棋', icon: 'K', min: 2, max: 2,
   diffs: [['lv1', '1级'], ['lv2', '2级'], ['lv3', '3级'], ['lv4', '4级'],
     ['lv5', '5级']],
+  gridUnits() { return { w: 8 + 1.7, h: 8 + 1.7 }; },
   VAL: { K: 100000, Q: 900, R: 500, B: 320, N: 300, P: 100 },
   PST: {
     P: [0, 0, 5, 10, 20, 40, 60, 0],
@@ -809,11 +1331,11 @@ BG.games.chess = {
     } else if (t === 'K') {
       for (const d of [...this.DIRS.R, ...this.DIRS.B]) push(fr + d[0], fc + d[1]);
       const row = p === 1 ? 7 : 0;
-      if (st.cast && st.cast[p].K && !st.bd[row][5] && !st.bd[row][6]
+      if (!st._noCastle && st.cast && st.cast[p].K && !st.bd[row][5] && !st.bd[row][6]
         && st.bd[row][7] && st.bd[row][7].t === 'R' && st.bd[row][7].p === p
         && !this.attacked(st, p, row, 4) && !this.attacked(st, p, row, 5)
         && !this.attacked(st, p, row, 6)) out.push([row, 6, 'c']);
-      if (st.cast && st.cast[p].Q && !st.bd[row][3] && !st.bd[row][2]
+      if (!st._noCastle && st.cast && st.cast[p].Q && !st.bd[row][3] && !st.bd[row][2]
         && !st.bd[row][1] && st.bd[row][0] && st.bd[row][0].t === 'R'
         && st.bd[row][0].p === p && !this.attacked(st, p, row, 4)
         && !this.attacked(st, p, row, 3) && !this.attacked(st, p, row, 2))
@@ -824,10 +1346,12 @@ BG.games.chess = {
     return out;
   },
   attacked(st, pl, tr, tc) {
+    const probe = st._noCastle ? st
+      : Object.assign({}, st, { _noCastle: true });   // 断易位互递归
     for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
       const q = st.bd[r][c];
       if (!q || q.p === pl) continue;
-      for (const m of this.genPiece(st, r, c)) {
+      for (const m of this.genPiece(probe, r, c)) {
         if (m[0] === tr && m[1] === tc) return true;
       }
     }
@@ -867,6 +1391,7 @@ BG.games.chess = {
     }
     st.bd[mv[2]][mv[3]] = q;
     st.bd[mv[0]][mv[1]] = null;
+    st.last = { from: [mv[0], mv[1]], to: [mv[2], mv[3]] };
     /* 易位权: 被吃(按对方家行) / 动子(按己方家行) */
     const ehome = pl === 1 ? 0 : 7;
     if (cap && cap.t === 'K') {
@@ -898,7 +1423,26 @@ BG.games.chess = {
       res.over = this.inCheck(st, 3 - pl) ? pl : 0;   // 将杀 / 逼和
       if (!res.over) res.text = '逼和, 平局';
     } else if (this.inCheck(st, 3 - pl)) res.text = '将军!';
+    st.checkInfo = this.inCheck(st, 3 - pl)
+      ? this.checkInfo(st, 3 - pl) : null;
     return res;
+  },
+  /* 将军信息: 被将军方的王 + 所有正在将军的子(描红边用) */
+  checkInfo(st, side) {
+    let kr = -1, kc = -1;
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+      const q = st.bd[r][c];
+      if (q && q.t === 'K' && q.p === side) { kr = r; kc = c; }
+    }
+    if (kr < 0) return null;
+    const attackers = [];
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+      const q = st.bd[r][c];
+      if (!q || q.p === side) continue;
+      for (const m of this.genPiece(st, r, c))
+        if (m[0] === kr && m[1] === kc) { attackers.push([r, c]); break; }
+    }
+    return attackers.length ? { king: [kr, kc], attackers } : null;
   },
   click(s, pl, pr, pc) {
     const st = s.state;
@@ -919,6 +1463,39 @@ BG.games.chess = {
       st.legal = this.legalMoves(st, pl).filter(m => m[0] === r && m[1] === c);
     } else { st.sel = null; st.legal = null; }
     return null;
+  },
+  pxAt(st, mv, pl) {
+    const cs = BG.cs, ox = 30, oy = 30;
+    const q = st.bd[mv[0]][mv[1]];         // 走子前: 子在起点
+    if (!q) return null;
+    const ch = q.p === 1 ? this.GLYPH[q.t]
+      : String.fromCharCode(this.GLYPH[q.t].charCodeAt(0) + 6);
+    return {
+      dur: 100,                            // 动画 0.1 秒
+      from: [ox + mv[1] * cs + cs / 2, oy + mv[0] * cs + cs / 2],
+      to: [ox + mv[3] * cs + cs / 2, oy + mv[2] * cs + cs / 2],
+      draw: (ctx, x, y) => {
+        ctx.beginPath();
+        ctx.arc(x, y, cs * 0.42, 0, 7);
+        ctx.fillStyle = q.p === 1 ? '#f8f8f4' : '#2c313c';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = q.p === 1 ? '#8a8f99' : '#111';
+        ctx.stroke();
+        ctx.font = Math.round(cs * 0.52) +
+          'px "Segoe UI Symbol","Noto Sans Symbols 2",serif';
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = q.p === 1 ? '#2c313c' : '#f8f8f4';
+        ctx.fillStyle = q.p === 1 ? '#2c313c' : '#f8f8f4';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.strokeText(ch, x, y + 1);
+        ctx.fillText(ch, x, y + 1);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.lineWidth = 1;
+      }
+    };
   },
   rr(pr) { return Math.max(0, Math.min(7, Math.round((pr - 30) / BG.cs))); },
   cc(pc) { return Math.max(0, Math.min(7, Math.round((pc - 30) / BG.cs))); },
@@ -957,15 +1534,55 @@ BG.games.chess = {
     }
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
+    if (st.last) {                          // 上一步: 终点银边+起点白点
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.arc(ox + st.last.from[1] * cs + cs / 2,
+        oy + st.last.from[0] * cs + cs / 2, cs * 0.13, 0, 7);
+      ctx.fill();
+      ctx.strokeStyle = '#c9cdd6';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(ox + st.last.to[1] * cs + cs / 2,
+        oy + st.last.to[0] * cs + cs / 2, cs * 0.4, 0, 7);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+    if (st.checkInfo) {                     // 将军: 王+所有将军子描红边
+      ctx.strokeStyle = '#e6392e';
+      ctx.lineWidth = 3;
+      for (const p of [st.checkInfo.king, ...st.checkInfo.attackers]) {
+        ctx.beginPath();
+        ctx.arc(ox + p[1] * cs + cs / 2, oy + p[0] * cs + cs / 2,
+          cs * 0.48, 0, 7);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 1;
+    }
     if (st.sel) {
       ctx.strokeStyle = '#20c040';
       ctx.lineWidth = 3;
       ctx.strokeRect(ox + st.sel[1] * cs + 2, oy + st.sel[0] * cs + 2, cs - 4, cs - 4);
       ctx.fillStyle = 'rgba(32,192,64,0.3)';
       for (const m of st.legal || []) {
-        ctx.beginPath();
-        ctx.arc(ox + m[3] * cs + cs / 2, oy + m[2] * cs + cs / 2, cs * 0.14, 0, 7);
-        ctx.fill();
+        const cap = st.bd[m[2]][m[3]];
+        if (cap) {                            // 可吃: 红框
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#e6392e';
+          ctx.strokeRect(ox + m[3] * cs + 2, oy + m[2] * cs + 2,
+            cs - 4, cs - 4);
+          ctx.lineWidth = 1;
+        } else {                              // 空位: 白点绿圈
+          ctx.beginPath();
+          ctx.arc(ox + m[3] * cs + cs / 2, oy + m[2] * cs + cs / 2,
+            cs * 0.18, 0, 7);
+          ctx.fillStyle = 'rgba(240,255,240,0.9)';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#20a040';
+          ctx.stroke();
+          ctx.lineWidth = 1;
+        }
       }
       ctx.lineWidth = 1;
     }
@@ -973,78 +1590,160 @@ BG.games.chess = {
 };
 
 /* ---- AI(极小极大+alpha-beta, 子力+位置分, 吃子优先, 限时保底) ---- */
+/* ---- 国象 AI(照抄参考架构: 迭代加深 negamax+静态搜+杀手/历史+MVV 排序, 自有变量) ---- */
 BG.games.chess.aiMove = function (st, pl, diff) {
-  const G = BG.games.chess, T0 = Date.now(), bd = st.bd;
-  /* 级别 1~5: 越高搜索越深、失误越少 */
-  const lv = diff && /^lv/.test(diff) ? +diff[2] : 3;
-  const depth = Math.min(5, Math.max(1, lv));
-  const miss = lv === 1 ? 0.55 : lv === 2 ? 0.3 : lv === 3 ? 0.15 : 0;
-  const genAll = (s, side) => {
-    const out = [];
-    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-      const q = s.bd[r][c];
-      if (q && q.p === side)
-        for (const m of G.genPiece(s, r, c)) out.push([r, c, m[0], m[1], m[2]]);
-    }
-    return out;
-  };
-  const kingPos = (b, side) => {
-    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-      const q = b[r][c];
-      if (q && q.t === 'K' && q.p === side) return [r, c];
-    }
-    return null;
-  };
-  const evalSt = (s, side) => {
+  const G = BG.games.chess, T0 = Date.now();
+  /* 难度配置(照抄参考 chessAI.worker):
+     { jceLevel, timeoutMs, missRate }, 1~5 级 */
+  const CFG = { lv1: { d: 1, t: 120, m: 0.45 },
+    lv2: { d: 2, t: 250, m: 0 }, lv3: { d: 3, t: 600, m: 0 },
+    lv4: { d: 4, t: 1000, m: 0 }, lv5: { d: 4, t: 1000, m: 0 } };
+  const cfg = CFG[diff] || CFG.lv3;
+  const legal = G.legalMoves(st, pl);
+  if (!legal.length) return null;
+  if (cfg.m > 0 && Math.random() < cfg.m)          // missRate: 随手一手
+    return legal[Math.floor(Math.random() * legal.length)];
+  const bd = st.bd.map(row => row.slice());        // 克隆盘搜索
+  let cast = JSON.parse(JSON.stringify(st.cast ||
+    { 1: { K: false, Q: false }, 2: { K: false, Q: false } }));
+  let ep = st.ep ? st.ep.slice() : null;
+  const VAL = G.VAL, PST = G.PST;
+  const evalBd = () => {
     let v = 0;
     for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-      const q = s.bd[r][c];
+      const q = bd[r][c];
       if (!q) continue;
-      const idx = q.p === 1 ? 7 - r : r;
-      const pv = (G.PST[q.t] && G.PST[q.t][idx]) || 0;
-      v += (q.p === side ? 1 : -1) * (G.VAL[q.t] + pv);
+      const tbl = PST[q.t];
+      const s = VAL[q.t] + (tbl ? tbl[q.p === 1 ? r : 7 - r] : 0);
+      v += q.p === pl ? s : -s;
     }
     return v;
   };
-  const search = (s, side, depth, alpha, beta) => {
-    if (Date.now() - T0 > 1600) throw 'TIME';
-    if (!kingPos(s.bd, side)) return -100000;
-    if (!kingPos(s.bd, 3 - side)) return 100000;
-    if (depth === 0) return evalSt(s, side);
-    const ms = genAll(s, side);
-    ms.sort((x, y) => {
-      const qx = s.bd[x[2]][x[3]], qy = s.bd[y[2]][y[3]];
-      return (qy ? G.VAL[qy.t] : 0) - (qx ? G.VAL[qx.t] : 0);
-    });
+  const genSide = side => {
+    const out = [];
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+      const q = bd[r][c];
+      if (q && q.p === side)
+        for (const t of G.genPiece({ bd, cast, ep }, r, c))
+          out.push([r, c, t[0], t[1], t[2] || null]);
+    }
+    return out;
+  };
+  const capVal = m => bd[m[2]][m[3]] ? VAL[bd[m[2]][m[3]].t]
+    : (m[4] === 'e' ? VAL.P : 0);
+  const sortMoves = (ms, ply, hist, killers) => {
+    const key = m => {
+      const k = m.join(',');
+      if (killers[ply]) {
+        if (killers[ply][0] && killers[ply][0].join() === k) return 5e6;
+        if (killers[ply][1] && killers[ply][1].join() === k) return 4e6;
+      }
+      return capVal(m) * 100 - (bd[m[0]][m[1]]
+        ? VAL[bd[m[0]][m[1]].t] / 10 : 0) + (hist[k] || 0);
+    };
+    ms.sort((a, b) => key(b) - key(a));
+    return ms;
+  };
+  const doMv = m => {
+    const q = bd[m[0]][m[1]];
+    if (!q) return null;                       // 防御: 空起点跳过
+    let cap = bd[m[2]][m[3]], capSq = [m[2], m[3]];
+    const prevEp = ep;
+    if (m[4] === 'e') {                          // 吃过路兵
+      const mr = (m[0] + m[2]) / 2;
+      cap = bd[mr][m[3]]; capSq = [mr, m[3]];
+      bd[mr][m[3]] = null;
+    }
+    bd[m[2]][m[3]] = m[4] === 'p' ? { t: 'Q', p: q.p } : q;
+    bd[m[0]][m[1]] = null;
+    let rookFrom = null, rookTo = null;
+    if (m[4] === 'c') {                          // 王车易位: 挪车
+      if (m[3] === 6) { rookFrom = [m[0], 7]; rookTo = [m[0], 5]; }
+      else { rookFrom = [m[0], 0]; rookTo = [m[0], 3]; }
+      bd[rookTo[0]][rookTo[1]] = bd[rookFrom[0]][rookFrom[1]];
+      bd[rookFrom[0]][rookFrom[1]] = null;
+    }
+    ep = (q.t === 'P' && Math.abs(m[2] - m[0]) === 2)
+      ? [(m[0] + m[2]) / 2, m[1]] : null;        // 双步设过路兵
+    return { q, cap, capSq, rookFrom, rookTo, prevEp };
+  };
+  const undoMv = (m, u) => {
+    ep = u.prevEp;
+    if (u.rookFrom) {
+      bd[u.rookFrom[0]][u.rookFrom[1]] = bd[u.rookTo[0]][u.rookTo[1]];
+      bd[u.rookTo[0]][u.rookTo[1]] = null;
+    }
+    bd[m[0]][m[1]] = u.q;
+    bd[u.capSq[0]][u.capSq[1]] = u.cap;
+    if (u.capSq[0] !== m[2] || u.capSq[1] !== m[3])
+      bd[m[2]][m[3]] = null;                     // 过路兵: 终点需清空
+  };
+  /* 静态搜(qMax 4): 站稳分 + 只延伸吃子 */
+  const quiesce = (alpha, beta, side, qd) => {
+    const stand = side === pl ? evalBd() : -evalBd();
+    if (stand >= beta) return beta;
+    if (stand > alpha) alpha = stand;
+    if (qd <= 0) return alpha;
+    const caps = genSide(side)
+      .filter(m => bd[m[2]][m[3]] || m[4] === 'e');
+    caps.sort((a, b) => capVal(b) - capVal(a));
+    for (const m of caps) {
+      const u = doMv(m);
+      if (!u) continue;
+      const v = -quiesce(-beta, -alpha, 3 - side, qd - 1);
+      undoMv(m, u);
+      if (v >= beta) return beta;
+      if (v > alpha) alpha = v;
+    }
+    return alpha;
+  };
+  const killers = [], hist = {};
+  const negamax = (depth, alpha, beta, side, ply) => {
+    if (Date.now() - T0 > cfg.t) throw 'TIME';
+    if (!bd.some(row => row.some(q => q && q.t === 'K' && q.p === side)))
+      return -100000 + ply;                      // 被吃王
+    if (depth === 0) return quiesce(alpha, beta, side, 4);
+    const ms = sortMoves(genSide(side), ply, hist, killers);
     let best = -Infinity;
     for (const m of ms) {
-      const nb = { bd: s.bd.map(row => row.slice()), cast: s.cast, ep: s.ep };
-      G.apply(nb, side, m);
-      const v = -search(nb, 3 - side, depth - 1, -beta, -alpha);
+      const u = doMv(m);
+      if (!u) continue;
+      const v = -negamax(depth - 1, -beta, -alpha, 3 - side, ply + 1);
+      undoMv(m, u);
       if (v > best) best = v;
       if (best > alpha) alpha = best;
-      if (alpha >= beta) break;
+      if (alpha >= beta) {                       // 截断: 记杀手/历史
+        if (!u.cap) {
+          killers[ply] = killers[ply] || [null, null];
+          if (!killers[ply][0] || killers[ply][0].join() !== m.join()) {
+            killers[ply][1] = killers[ply][0]; killers[ply][0] = m;
+          }
+          const k = m.join(',');
+          hist[k] = (hist[k] || 0) + depth * depth;
+        }
+        break;
+      }
     }
     return best;
   };
-  const legal = G.legalMoves(st, pl);
-  if (!legal.length) return null;
-  let bestMv = legal[0], bestV = -Infinity;
-  // 难度=失误率: 简单 55% 概率随手一手
-  if (Math.random() < miss)
-    return legal[Math.floor(Math.random() * legal.length)];
-  legal.sort((x, y) => {
-    const qx = bd[x[2]][x[3]], qy = bd[y[2]][y[3]];
-    return (qy ? G.VAL[qy.t] : 0) - (qx ? G.VAL[qx.t] : 0);
-  });
-  for (const m of legal) {
-    const nb = { bd: bd.map(row => row.slice()), cast: st.cast, ep: st.ep };
-    G.apply(nb, pl, m);
-    let v;
-    try { v = -search(nb, 3 - pl, depth, -Infinity, Infinity); }
-    catch (e) { break; }                    // 超时: 用已评估的最优
-    if (v > bestV) { bestV = v; bestMv = m; }
-  }
+  /* 迭代加深: 逐层搜, 超时保留上一完整层最优 */
+  let bestMv = legal[0];
+  sortMoves(legal, 0, hist, killers);
+  try {
+    for (let d = 1; d <= cfg.d; d++) {
+      let alpha = -Infinity, bestThis = null;
+      for (const m of legal) {
+        const u = doMv(m);
+        if (!u) continue;
+        const v = -negamax(d - 1, -Infinity, -alpha, 3 - pl, 1);
+        undoMv(m, u);
+        if (v > alpha) { alpha = v; bestThis = m; }
+      }
+      if (bestThis) bestMv = bestThis;           // 该层完整才算数
+      legal.sort((a, b) =>
+        (a === bestMv ? -1 : 0) - (b === bestMv ? -1 : 0));
+    }
+  } catch (e) { if (e !== 'TIME') throw e; }     // 超时: 用上一完整层
   return bestMv;
 };
 
@@ -1052,6 +1751,10 @@ BG.games.chess.aiMove = function (st, pl, diff) {
 BG.games.go = {
   name: '围棋', icon: '⊙', min: 2, max: 2,
   N: 9, KOMI: 6.5, sizes: [9, 13],
+  gridUnits(o) {
+    const n = (o && o.size) || 9;
+    return { w: n + 1.2, h: n + 1.6 };
+  },
   size(opts) {
     const n = (opts && opts.size) || 9;
     return { w: n * BG.cs + 40, h: n * BG.cs + 56 };
@@ -1168,6 +1871,19 @@ BG.games.go = {
     st.passes = 0;
     return {};
   },
+  pxAt(st, mv, pl) {
+    const cs = BG.cs, x = 20 + mv[1] * cs, y = 20 + mv[0] * cs;
+    const p = pl || 1;
+    return { to: [x, y],
+      draw: (ctx, dx, dy) => {
+        ctx.beginPath();
+        ctx.arc(dx, dy, cs * 0.42, 0, 7);
+        ctx.fillStyle = p === 1 ? '#111' : '#fff';
+        ctx.fill();
+        ctx.strokeStyle = p === 1 ? '#000' : '#999';
+        ctx.stroke();
+      } };                              // 无 from: 原位淡入缩放
+  },
   click(s, pl, x, y) {
     const N = s.state.n;
     const r = Math.max(0, Math.min(N - 1, Math.round((y - 20) / BG.cs)));
@@ -1260,6 +1976,7 @@ BG.games.go = {
 BG.games.checkers = {
   name: '跳棋', icon: '⬡', min: 2, max: 6,
   counts: [2, 3, 4, 6],                 // 5 人营位不对称, 不支持
+  gridUnits() { return { w: 13 + 1.7, h: 17 * 0.86 + 2 }; },
   size() { return { w: 13 * BG.cs + 60, h: 17 * BG.cs * 0.86 + 70 }; },
   /* --- 121 格六角星: 轴向坐标 (q,r), 六邻接 --- */
   DIRS: [[1, 0], [-1, 0], [0, 1], [0, -1], [1, -1], [-1, 1]],
@@ -1293,7 +2010,7 @@ BG.games.checkers = {
   CAMP_ORDER: ['TR', 'R', 'BR', 'BL', 'L', 'TL'],
   APEX: { TR: [4, -8], R: [8, -4], BR: [4, 4], BL: [-4, 8], L: [-8, 4],
     TL: [-4, -4] },
-  SEATS: { 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 4], 6: [0, 1, 2, 3, 4, 5] },
+  SEATS: { 2: [3, 0], 3: [0, 2, 4], 4: [0, 1, 3, 4], 6: [0, 1, 2, 3, 4, 5] },
   campCells(id) {
     if (this._cc && this._cc[id]) return this._cc[id];
     this.cells();
@@ -1348,16 +2065,40 @@ BG.games.checkers = {
     return m;
   },
   /* 一子的全部可达格: 邻步 + 跳跃链(方向可中途转折) */
+  /* 连跳航点: BFS 还原 from->to 的逐跳路径(邻步返回两点) */
+  hopPath(st, pl, from, to) {
+    const occ = this.occ(st);
+    const prev = {};
+    prev[from[0] + ',' + from[1]] = null;
+    const q = [from.slice()];
+    while (q.length) {
+      const cur = q.shift();
+      if (cur[0] === to[0] && cur[1] === to[1]) break;
+      for (const d of this.DIRS) {
+        const mid = [cur[0] + d[0], cur[1] + d[1]];
+        const land = [cur[0] + 2 * d[0], cur[1] + 2 * d[1]];
+        const mk = mid[0] + ',' + mid[1], lk = land[0] + ',' + land[1];
+        if (!this.cells()[mk] || !occ[mk]) continue;
+        if (!this.cells()[lk] || occ[lk] || lk in prev) continue;
+        prev[lk] = cur.join(',');
+        q.push(land);
+      }
+    }
+    const path = [];
+    let k = to[0] + ',' + to[1];
+    while (k) {
+      path.unshift(k.split(',').map(Number));
+      const p = prev[k];
+      k = p === undefined ? null : p;
+    }
+    return path.length > 1 ? path : [from.slice(), to.slice()];
+  },
+  /* 可达点(照说明): 邻步一步 + 同一直线隔一子跳(跳板不限色),
+     连跳直至无可跳; 循环路径中任意已达点均可停 */
   reach(st, pl, from) {
-    const occ = this.occ(st), out = [], camp = this.targetOf(st, pl);
-    const okTo = (t) => {
-      if (!this.cells()[t[0] + ',' + t[1]]) return false;
-      if (occ[t[0] + ',' + t[1]]) return false;
-      // 已在目标营的子不得出营
-      if (this.inCamp(camp, from[0], from[1])
-        && !this.inCamp(camp, t[0], t[1])) return false;
-      return true;
-    };
+    const occ = this.occ(st), out = [];
+    const okTo = t => !!(this.cells()[t[0] + ',' + t[1]]
+      && !occ[t[0] + ',' + t[1]]);
     for (const d of this.DIRS) {
       const t = [from[0] + d[0], from[1] + d[1]];
       if (okTo(t)) out.push(t);
@@ -1370,10 +2111,8 @@ BG.games.checkers = {
         const mid = [cur[0] + d[0], cur[1] + d[1]];
         const land = [cur[0] + 2 * d[0], cur[1] + 2 * d[1]];
         const mk = mid[0] + ',' + mid[1], lk = land[0] + ',' + land[1];
-        if (!this.cells()[mk] || !occ[mk]) continue;
+        if (!this.cells()[mk] || !occ[mk]) continue;   // 跳板: 相邻有子
         if (!this.cells()[lk] || occ[lk] || seen[lk]) continue;
-        if (this.inCamp(camp, from[0], from[1])
-          && !this.inCamp(camp, land[0], land[1])) continue;
         seen[lk] = true;
         out.push(land);
         q.push(land);
@@ -1390,11 +2129,32 @@ BG.games.checkers = {
       return { over: true, text: '全部入营, 玩家' + pl + ' 获胜!' };
     return {};
   },
+  pxAt(st, mv, pl) {
+    const G = BG.games.checkers, cs = BG.cs, ox = 30, oy = 26;
+    const px = (q, r) => [ox + (q + r / 2 + 6) * cs,
+      oy + (r + 8) * cs * 0.86];
+    const path = G.hopPath(st, pl, mv.from, mv.to).map(p => px(p[0], p[1]));
+    return {
+      from: path[0],
+      to: path[path.length - 1],
+      path,                                  // 沿跳跃路径逐段飞
+      draw: (ctx, x, y) => {
+        ctx.beginPath();
+        ctx.arc(x, y, cs * 0.34, 0, 7);
+        ctx.fillStyle = G.PC6[(pl || 1) - 1];
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#10141c';
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
+    };
+  },
   click(s, pl, x, y) {
     const G = BG.games.checkers, st = s.state;
     const cs = BG.cs, ox = 30, oy = 26;
     const px = (q, r) => [ox + (q + r / 2 + 6) * cs, oy + (r + 8) * cs * 0.86];
-    let hit = null, bd = cs * 0.55;
+    let hit = null, bd = cs * 0.7;           // 命中半径加大到 0.7 格
     for (const k in G.cells()) {
       const [q, r] = k.split(',').map(Number);
       const p = px(q, r);
@@ -1456,6 +2216,18 @@ BG.games.checkers = {
         ctx.lineWidth = 1;
       });
     }
+    /* 当前玩家(人)的棋子描浅环, 提示该点谁 */
+    if (s.cur < s.seats.length && s.seats[s.cur].kind === 'H') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+      ctx.lineWidth = 1.5;
+      for (const p of st.pieces[s.cur + 1]) {
+        const c = px(p[0], p[1]);
+        ctx.beginPath();
+        ctx.arc(c[0], c[1], cs * 0.42, 0, 7);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 1;
+    }
     if (st.sel) {
       const c = px(st.sel[0], st.sel[1]);
       ctx.strokeStyle = '#20c040';
@@ -1508,7 +2280,7 @@ g.ModEngine.registerMod('board_games', {
         apiVersion: 2,
         defaultOn: false,
         desc: '中国象棋/国际象棋/五子棋/围棋(2人) + 飞行棋(2~4人) + '
-            + '跳棋(2~6人), 每席人/机可选, 有 AI 对战。图标: 象棋·炮。',
+            + '跳棋(2~6人), 每席人/机可选, 有 AI 对战。',
         icon: 'icon.svg',
     },
     requires: [],
