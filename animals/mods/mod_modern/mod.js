@@ -3,7 +3,7 @@
 'use strict';
 
 g.ModEngine.registerMod('mod_modern', {
-    meta: { name: '现代战争', apiVersion: 2, defaultOn: false },
+    meta: { name: '现代战争', apiVersion: 2, defaultOn: false,desc:木卫二深海大鱿鱼最新力作，仍在试运行阶段哦 },
     requires: ['mode_default'],
     config: { boardSize: 20, cell: 22 },
     
