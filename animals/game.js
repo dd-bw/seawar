@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-40';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-45';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -124,16 +124,33 @@ async function _modsDiscover() {
     try { localStorage.setItem('seawarModsSeen', JSON.stringify(dirs)); }
     catch (e) {}
   }
-  const loaded = await ModEngine.loadModScripts(dirs);
+  /* 元数据协议: http 下先只读各模组的 mod.json 小文件(名称/图标/前置/
+   * 默认开关), 管理器展示与依赖解析够用; mod.js 全量延迟到装配时才拉。
+   * file:// fetch 被 CORS 拒绝 → loadModMeta 返 0, 走旧路径全量装载。 */
+  const metaN = await ModEngine.loadModMeta(dirs);
+  let loadDirs = dirs;
+  if (metaN > 0) {
+    // 预装脚本范围 = 默认启用 ∪ 用户已保存启用(seawarMods2)
+    let en = null;
+    try { en = JSON.parse(localStorage.getItem('seawarMods2') || 'null'); }
+    catch (e) {}
+    const defOn = dirs.filter(d => {
+      const m = ModEngine.metaOf(d); return m && m.defaultOn;
+    });
+    loadDirs = Array.isArray(en) ? en.filter(d => dirs.includes(d)) : defOn;
+    if (!loadDirs.length) loadDirs = defOn;
+  }
+  const loaded = await ModEngine.loadModScripts(loadDirs);
   const okN = loaded.filter(Boolean).length;
-  console.log('[mods] 自动发现: ' + okN + '/' + dirs.length
-    + ' 个模组脚本已装载' + (okN < dirs.length
-      ? ' (失败: ' + loaded.filter(x => !x).join(',') + ')' : ''));
+  console.log('[mods] 自动发现: ' + dirs.length + ' 个模组(元数据 '
+    + (metaN > 0 ? 'mod.json×' + metaN : '随脚本') + '), 脚本已载 '
+    + okN + '/' + loadDirs.length);
   /* 自愈: 按实际注册结果回写记忆清单 —— 删除/改名模组留下的失效
    * 条目自动剔除, 不报错、不堆积 */
   try {
     const reg2 = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
-    const alive = dirs.filter(d => reg2[d]);
+    const alive = dirs.filter(d => reg2[d] || (typeof ModEngine !== 'undefined'
+      && ModEngine.metaOf && ModEngine.metaOf(d)));
     if (alive.length !== dirs.length) {
       try { localStorage.setItem('seawarModsSeen', JSON.stringify(alive)); }
       catch (e) {}
@@ -143,7 +160,8 @@ async function _modsDiscover() {
    * 条目自动剔除, 不报错、不堆积 */
   try {
     const reg2 = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
-    const alive = dirs.filter(d => reg2[d]);
+    const alive = dirs.filter(d => reg2[d] || (typeof ModEngine !== 'undefined'
+      && ModEngine.metaOf && ModEngine.metaOf(d)));
     if (alive.length !== dirs.length) {
       try { localStorage.setItem('seawarModsSeen', JSON.stringify(alive)); }
       catch (e) {}
@@ -151,7 +169,7 @@ async function _modsDiscover() {
   } catch (e) {}
 }
 
-function _modsBoot(forcedDirs) {
+async function _modsBoot(forcedDirs) {
   MODS.err = null; MODS.errors = []; MODS.notices = [];
   if (typeof ModEngine === 'undefined') {
     MODS.err = 'mod_engine.js 未加载'; return;
@@ -178,6 +196,10 @@ function _modsBoot(forcedDirs) {
   MODS._protoBackup = {};
   C.__protoBackup = MODS._protoBackup;
   const reg = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
+  /* 元数据协议: 仅持 mod.json 的模组在此补装 mod.js 全量(确认应用才拉)。
+   * 初始装配时默认启用模组已在发现阶段预装, 通常 missing 为空(同步语义不变) */
+  const missing = (forcedDirs || []).filter(id => !reg[id]);
+  if (missing.length) await ModEngine.loadModScripts(missing);
   MODS.manifest = { mods: Object.keys(reg).map(id => ({ dir: id })) };
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('seawarMods2') || 'null'); }
@@ -358,12 +380,12 @@ function _rebuildDock() {
 }
 
 /* 管理器"应用": 不刷新页面, 热重建 Core 与游戏实例(对局中拒绝) */
-function _modsHotApply(order) {
+async function _modsHotApply(order) {
   try {
     if (typeof window === 'undefined' || !window.Game) return ['页面未就绪'];
     if (window.game && window.game.phase !== 'menu')
       return ['请先退出对局/房间后再应用模组'];
-    _modsBoot(order);
+    await _modsBoot(order);
     loadImgs(() => { window.game = new Game(); });   // 重载图片+重建实例
     return MODS.errors || [];
   } catch (e) { return [String(e && e.message || e)]; }
@@ -3576,7 +3598,7 @@ if (typeof window !== 'undefined') {
     }
     if (forced) console.log('[mods] 安全参数生效: 本次仅装载 '
       + forced.length + ' 个模组');
-    _modsBoot(forced);   // 模组装配(Core 补丁管线)
+    await _modsBoot(forced);   // 模组装配(Core 补丁管线; 需补装时异步等待)
     loadImgs(() => { window.game = new Game(); });
   });
 } else {

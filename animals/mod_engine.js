@@ -14,6 +14,53 @@
 /* 模组注册表: 各模组 mod.js 以 <script> 自注册(file:// 下不受 CORS 限制) */
 global.MODS_REG = (global.MODS_REG && typeof global.MODS_REG === 'object')
     ? global.MODS_REG : {};
+/* 轻量元数据注册表: 未装载的模组只有 mod.json 的 { meta, requires }。
+ * 发现阶段(http)只 fetch 这个小文件, 用户确认应用后才装载 mod.js 全量。
+ * file:// 下 fetch 被 CORS 拒绝, 走旧路径直接装 mod.js(自注册含 meta)。 */
+global.MODS_META = {};
+
+/* 元数据读取: 已装载模组以 mod.js 注册表为准, 未装载回退 mod.json */
+function metaOf(id) {
+    const d = global.MODS_REG[id];
+    return (d && d.meta) || (global.MODS_META[id]
+        && global.MODS_META[id].meta) || null;
+}
+function requiresOf(id) {
+    const d = global.MODS_REG[id];
+    return (d && d.requires)
+        || (global.MODS_META[id] && global.MODS_META[id].requires) || [];
+}
+function metaName(id) {
+    const m = metaOf(id);
+    return (m && m.name) || id;
+}
+
+/* 批量预读 mod.json(http; file:// 无 fetch 返 0 走旧路径)。
+ * 返回成功条数; 单个失败(404/坏 JSON)跳过, 由旧路径兜底装载该模组 */
+function loadModMeta(dirs, bases) {
+    const bs = bases || ['mods/', '/mods/', '../mods/'];
+    if (typeof fetch !== 'function' || typeof document === 'undefined')
+        return Promise.resolve(0);
+    const V = '?v=' + Date.now();
+    return Promise.all((dirs || []).map(dir => new Promise(res => {
+        let i = 0;
+        const tryOne = () => {
+            if (i >= bs.length) return res(null);
+            fetch(bs[i] + dir + '/mod.json' + V, { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : Promise.reject(0))
+                .then(j => {
+                    if (j && typeof j === 'object')
+                        global.MODS_META[dir] = {
+                            meta: j.meta || {},
+                            requires: j.requires || [],
+                        };
+                    res(dir);
+                })
+                .catch(() => { i++; tryOne(); });
+        };
+        tryOne();
+    }))).then(rs => rs.filter(Boolean).length);
+}
 
 /* ---------- JSONC ---------- */
 function stripJsonc(text) {
@@ -281,7 +328,7 @@ function resolveOrder(want, reg) {
     const errors = [], notices = [];
     const inList = new Set(want || []);
     const seen = new Set();
-    const nameOf = id => (reg[id] && reg[id].meta && reg[id].meta.name) || id;
+    const nameOf = id => metaName(id);
     const visit = (id, chain) => {
         if (chain.includes(id)) {
             errors.push('循环依赖: ' + chain.concat(id).join(' -> '));
@@ -289,11 +336,12 @@ function resolveOrder(want, reg) {
         }
         if (seen.has(id)) return;
         seen.add(id);
-        const def = reg && reg[id];
+        const def = (reg && reg[id]) || global.MODS_META[id];
         if (!def) { errors.push('模组不存在: ' + id); return; }
-        for (const r of def.requires || []) {
-            if (!reg[r]) errors.push(nameOf(id)
-                + ' 要求前置模组 "' + r + '", 但该模组不存在');
+        for (const r of requiresOf(id)) {
+            if (!((reg && reg[r]) || global.MODS_META[r]))
+                errors.push(nameOf(id)
+                    + ' 要求前置模组 "' + r + '", 但该模组不存在');
             else if (!inList.has(r)) errors.push(nameOf(id)
                 + ' 要求前置模组 "' + r + '", 但其未加载');
             visit(r, chain.concat(id));
@@ -307,7 +355,7 @@ function resolveOrder(want, reg) {
         while (moved && guard++ < 100) {
             moved = false;
             for (let i = 0; i < order.length; i++) {
-                for (const r of (reg[order[i]].requires) || []) {
+                for (const r of requiresOf(order[i])) {
                     const j = order.indexOf(r);
                     if (j > i) {
                         const dep = order[i];
@@ -472,14 +520,18 @@ function modsToast(lines) {
 function managerUI(onApply) {
     if (typeof document === 'undefined') return null;
     const reg = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
-    const ids = Object.keys(reg);
+    /* 列表 = 已装载(全量) ∪ 仅持 mod.json 元数据的模组 */
+    const ids = Object.keys(reg).concat(Object.keys(global.MODS_META || {})
+        .filter(k => !reg[k]));
     let saved = null;
     try {
         saved = JSON.parse(localStorage.getItem('seawarMods2') || 'null');
     } catch (e) {}
     if (!Array.isArray(saved))
-        saved = ids.filter(id => reg[id].meta && reg[id].meta.defaultOn);
-    let right = saved.filter(id => reg[id]);
+        saved = ids.filter(id => {
+            const m = metaOf(id); return m && m.defaultOn;
+        });
+    let right = saved.filter(id => metaOf(id));
     let sel = null;   // 当前点选的模组 id(两栏通用, 供下方 ←→ 按钮移栏)
     const app = document.getElementById('app');
     if (app) app.style.display = 'none';
@@ -537,16 +589,15 @@ function managerUI(onApply) {
         im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
         im.onload = () => { if (im.naturalWidth) d.appendChild(im); };
         im.onerror = () => { d.style.background = '#000'; };   // 无 icon.png: 纯黑
-        const def = reg[id];
-        im.src = (def.meta && def.meta.icon)
-            ? modBase(id) + id + '/' + def.meta.icon
+        const m = metaOf(id);
+        im.src = (m && m.icon)
+            ? modBase(id) + id + '/' + m.icon
             : modBase(id) + id + '/icon.png';
         // 不预先 append: 加载失败(404/损坏)时不会闪出"损坏图片"标志,
         // onerror 把容器刷成纯黑占位; 加载成功才由 onload 放入
         return d;
     };
     const mkRow = (id, idx) => {
-        const def = reg[id];
         const row = document.createElement('div');
         row.dataset.id = id; row.tabIndex = 0;
         row.style.cssText = 'display:flex;gap:10px;align-items:center;margin:6px 0;'
@@ -566,16 +617,15 @@ function managerUI(onApply) {
         row.appendChild(icon(id, 44));
         const info = document.createElement('div');
         info.style.cssText = 'flex:1;min-width:0;';
-        const reqName = rid => {
-            const rd = global.MODS_REG && global.MODS_REG[rid];
-            return (rd && rd.meta && rd.meta.name) || rid;
-        };
-        const req = (def.requires || []).length
+        const reqName = rid => metaName(rid);
+        const reqs = requiresOf(id);
+        const req = reqs.length
             ? ' <span style="color:#c96;font-size:11px">[需前置: '
-                + def.requires.map(reqName).join(', ') + ']</span>' : '';
-        info.innerHTML = '<b>' + (def.meta && def.meta.name || id) + '</b>' + req
+                + reqs.map(reqName).join(', ') + ']</span>' : '';
+        const m = metaOf(id) || {};
+        info.innerHTML = '<b>' + (m.name || id) + '</b>' + req
             + '<div style="font-size:12px;color:#9ab;white-space:normal">'
-            + (def.meta && def.meta.desc || '') + '</div>';
+            + (m.desc || '') + '</div>';
         row.appendChild(info);
         return row;
     };
@@ -663,19 +713,24 @@ function managerUI(onApply) {
         }
         localStorage.setItem('seawarMods2', JSON.stringify(order));
         if (typeof onApply === 'function') {
-            const errs = onApply(order) || [];
-            if (errs.length) {
-                msg.innerHTML = '<span style="color:#f66">'
-                    + errs.map(e => '✗ ' + e).join('<br>') + '</span>';
-                return;
-            }
-            msg.innerHTML = '<span style="color:#7c7">✓ 模组已应用并立即生效</span>';
-            // 应用成功: 立即返回游戏; 有自动调整则右上角弹窗 3 秒(可点叉关闭)
-            setTimeout(() => {
-                ov.remove();
-                if (app) app.style.display = '';
-                if (notices.length) modsToast(notices);
-            }, 250);
+            const show = errs => {
+                errs = errs || [];
+                if (errs.length) {
+                    msg.innerHTML = '<span style="color:#f66">'
+                        + errs.map(e => '✗ ' + e).join('<br>') + '</span>';
+                    return;
+                }
+                msg.innerHTML = '<span style="color:#7c7">✓ 模组已应用并立即生效</span>';
+                // 应用成功: 立即返回游戏; 有自动调整则右上角弹窗 3 秒(可点叉关闭)
+                setTimeout(() => {
+                    ov.remove();
+                    if (app) app.style.display = '';
+                    if (notices.length) modsToast(notices);
+                }, 250);
+            };
+            const r = onApply(order);   // 可能是 Promise(需先补装 mod.js)
+            if (r && typeof r.then === 'function') r.then(show);
+            else show(r);
         } else {
             setTimeout(() => location.reload(), 600);   // 无回调: 兜底刷新
         }
@@ -747,6 +802,7 @@ const ModEngine = {
     compileHooks, runHookFn,
     registerMod, resolveOrder, applyMods, setPath, deepMerge,
     runChain, firstHit, managerUI, modsToast, loadModScripts, modBase,
+    metaOf, metaName, requiresOf, loadModMeta,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = ModEngine;
 global.ModEngine = ModEngine;

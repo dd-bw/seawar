@@ -10,6 +10,7 @@
 | 文件 | 作用 | 必需 |
 |---|---|---|
 | `mod.js` | 模组全部内容（config 覆盖棋盘尺寸 + genTerrain/_terrainCell/_bindUI 补丁） | 是 |
+| `mod.json` | 模组元数据（meta+requires，与 mod.js 内 meta 一致）：未装载时管理器只读这个小文件，应用后才装载 mod.js | 是 |
 | `icon.svg` | 封面（透明底也支持；无封面文件则显示纯黑占位） | 否 |
 
 ## 用法与注意

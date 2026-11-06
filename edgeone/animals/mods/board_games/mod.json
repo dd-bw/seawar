@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "name": "棋类合集",
+    "apiVersion": 2,
+    "defaultOn": false,
+    "desc": "中国象棋/国际象棋/五子棋/围棋(2人) + 飞行棋(2~4人) + 跳棋(2~6人), 每席人/机可选, 有 AI 对战。",
+    "icon": "icon.svg"
+  }
+}
