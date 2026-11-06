@@ -1302,6 +1302,38 @@ export async function onRequest({ request }) {
        * (构建期生成的 mods/list.json), 避免内置清单遮蔽真实模组集 */
       return json({ dirs: builtin, src: 'builtin' }, 404);
     }
+    if (p.startsWith('/api/mod-files/')) {
+      /* 模组子目录文件枚举: /api/mod-files/<mod>/<sub> -> { files: ["x.js",...] }
+       * 供模组自带子清单(如现代战争 camps 阵营文件)自动发现, 同 /api/mods 机制。
+       * 只列 .js; 路径段白名单字符防目录穿越。 */
+      const parts = p.slice('/api/mod-files/'.length)
+        .split('/').filter(Boolean)
+        .map(s => s.replace(/[^A-Za-z0-9_-]/g, ''));
+      if (parts.length !== 2) return json({ error: 'bad path' }, 400);
+      const [modDir, subDir] = parts;
+      try {
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const url = await import('node:url');
+        const here = path.dirname(url.fileURLToPath(import.meta.url));
+        const roots = [here, path.resolve(here, '../mods'),
+          path.resolve(here, '../../mods'),
+          path.resolve(here, '../../animals/mods'),
+          path.resolve(here, '../../../animals/mods'),
+          process.cwd(), path.resolve(process.cwd(), 'mods'),
+          path.resolve(process.cwd(), 'animals/mods')];
+        for (const root of roots) {
+          try {
+            const dir = path.join(root, modDir, subDir);
+            const files = fs.readdirSync(dir, { withFileTypes: true })
+              .filter(e => e.isFile() && /\.js$/.test(e.name))
+              .map(e => e.name);
+            if (files.length) return json({ files, src: 'fs' });
+          } catch (e) {}
+        }
+      } catch (e) {}
+      return json({ files: [] }, 404);
+    }
     let m = p.match(/^\/api\/(animals\/)?pub\/([A-Za-z0-9_-]{1,32})$/);
     if (m) {
       const kind = m[1] ? 'animals' : 'classic';

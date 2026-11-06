@@ -1,0 +1,12 @@
+{
+  "meta": {
+    "name": "技能对决",
+    "apiVersion": 2,
+    "icon": "icon.png",
+    "defaultOn": false,
+    "desc": "15×15 地图技能玩法仅线下轮战与单机 AI 生效。"
+  },
+  "requires": [
+    "mode_default"
+  ]
+}
