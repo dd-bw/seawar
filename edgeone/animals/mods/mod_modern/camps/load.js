@@ -164,6 +164,7 @@ M.finalize = function () {
     try { if (typeof createModernLobby === 'function') createModernLobby(); }
     catch (e) {}
     try { M.refreshLobby(); } catch (e) {}   // 阵营装载完成后解锁/锁定开始按钮
+    try { M.preloadCampImages(); } catch (e) {}   // 装载即预请求全部所需图片
 };
 
 /* 阵营选择 UI: 为全部已注册阵营各出一个按钮(新阵营自动出现在这里) */
@@ -735,6 +736,35 @@ M.tryRestore = function (game) {
     } catch (e) { console.error('[现代战争] 恢复失败:', e); return false; }
 };
 
+/* 阵营图片预加载: 全部单位(可见+隐藏召唤)+阵营图标, 装载时即请求,
+ * 避免进对局/开火时才现载。IMG 已有则跳过(幂等, 可重复调用) */
+M.preloadCampImages = function (onDone) {
+    if (typeof IMG === 'undefined') {
+        if (onDone) onDone(); return;
+    }
+    const jobs = [];
+    for (const id in M._camps) {
+        const c = M._camps[id];
+        (c.units || []).forEach(u =>
+            jobs.push({ key: u.id, src: M.unitImg(u) }));
+        if (c.icon) jobs.push({
+            key: 'campicon_' + id, src: M.imgBase() + c.icon });
+    }
+    let left = jobs.length;
+    const done = () => { if (onDone) onDone(); };
+    if (!left) { done(); return; }
+    jobs.forEach(j => {
+        if (IMG[j.key] && IMG[j.key].src) {
+            if (--left === 0) done(); return;
+        }
+        const im = new Image();
+        im.onload = () => { if (--left === 0) done(); };
+        im.onerror = () => { if (--left === 0) done(); };
+        im.src = j.src;
+        IMG[j.key] = im;
+    });
+};
+
 /* 部署坞=当前玩家物体: OBJECTS 在部署期持久等于坞内容 ——
  * 核心 _drawDock/_grab 都按下标取 OBJECTS[i], 错位会导致拖不动/画错;
  * 战斗开始/开火后由 ensureSuperset 恢复全集(击沉图像等查表需要) */
@@ -879,18 +909,9 @@ M.hooks = {
                 }
             }
             if (typeof IMG !== 'undefined') {
-                const vis = [];
-                for (const id in M._camps)
-                    (M._camps[id].units || []).filter(u => !u.hidden).forEach(u => vis.push(u));
-                let left = vis.length;
-                const done = () => { this.drawAll(); };
-                vis.forEach(u => {
-                    const im = new Image();
-                    im.onload = () => { if (--left === 0) done(); };
-                    im.onerror = () => { if (--left === 0) done(); };
-                    im.src = M.unitImg(u);
-                    IMG[u.id] = im;
-                });
+                /* 统一预加载(可见+隐藏+图标): 装载时已请求过, 此处基本
+                 * 命中缓存, 全部就绪后再 drawAll */
+                M.preloadCampImages(() => { this.drawAll(); });
             } else if (this._buildDock) this._buildDock();
         } catch (e) { console.error('独立地图生成报错:', e); }
         return r;
