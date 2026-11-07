@@ -2,10 +2,9 @@
   "meta": {
     "name": "苍蝇机制",
     "apiVersion": 2,
-    "defaultOn": true,
-    "desc": "每方一只 1x1 苍蝇: 不可摆放物, 每回合随机游走, 被打中直接判整队阵亡。要求前置: 标准动物海战。"
+    "defaultOn": false,
+    "desc": "每方一只 1x1 苍蝇: 不可摆放物, 每回合随机游走, 被打中直接判整队阵亡。前置: 标准动物海战 / 现代战争 二选一。"
   },
-  "requires": [
-    "mode_default"
-  ]
+  "requires": [],
+  "requiresAny": ["mode_default", "mod_modern"]
 }
