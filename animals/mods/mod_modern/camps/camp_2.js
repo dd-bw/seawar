@@ -1,0 +1,55 @@
+/* ===== 现代战争 · 阵营 A 数据文件 =====
+ * 阵营文件约定(放 camps/ 目录, 自注册):
+ *   - load.js 先行, 定义 ModModern.registerCamp 后再载入本文件;
+ *   - 新增阵营 = 在 img/ 放图片 + 加 camp_N.js(编号顺延)即可, 详见 readme.md;
+ *   - 字段: name 阵营显示名; units 物体表 ——
+ *       id      全局唯一(建议 '阵营前缀_名'), 决定 img/ 里的图片名;
+ *       name    显示名; shape 占地(相对格); traits 特性文案;
+ *       place   摆放要求: 'sea'全落海 | 'land'全落陆 | 'both'不限(缺省)
+ *                       | 'balanced'跨海陆(足印须同时含海格与陆格);
+ *       stats   { armor 重甲, pierce 破甲, stealth 隐身 };
+ *       patterns 攻击/侦查图案 { name, type:'attack'|'recon', w, h };
+ *       desc    军火库详情; hidden true=不入军火库(「部署:」召唤单位);
+ *       img     图片文件名(在 mod_modern/img/ 下), 省略取 id 推导 */
+window.ModModern.registerCamp('cs', {
+    name: '阵营 测试',
+    icon: null,
+    units: [
+        { id: 'A_雷霆', place: 'land', name: '测试用雷霆坦克', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]],
+          traits: '一大堆', stats: { armor: 300, pierce: 300, stealth: 300 },
+          patterns: [ { name: '15x15伤害', type: 'attack', w: 15, h: 15 } ],
+          desc: '雷霆大坦克', img: 'm1.png' },
+        { id: 'A_m1', place: 'land', name: 'M1艾布拉姆斯', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]],
+          traits: '重甲III', stats: { armor: 3, pierce: 0, stealth: 0 },
+          patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ],
+          desc: '主战坦克。', img: 'm1.png' },
+        { id: 'A_f35', place: 'both', name: 'F35闪电II', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]],
+          traits: '隐身IV', stats: { armor: 0, pierce: 0, stealth: 4 },
+          patterns: [ { name: '2x4伤害', type: 'attack', w: 4, h: 2 },
+                      { name: '4x4侦查', type: 'recon', w: 4, h: 4 } ],
+          desc: '隐身战机。', img: 'f35.png' },
+        { id: 'A_ford', place: 'sea', name: '福特级航母', shape: [[0,0],[0,1],[0,2],[0,3],[0,4],[1,0],[1,1],[1,2],[1,3],[1,4]],
+          traits: '重甲II，破甲I', stats: { armor: 2, pierce: 1, stealth: 0 },
+          patterns: [ { name: '2x6伤害', type: 'attack', w: 6, h: 2 },
+                      { name: '3x4伤害', type: 'attack', w: 4, h: 3 } ],
+          desc: '航母。', img: 'ford.png' },
+        { id: 'A_bradley', place: 'land', name: '布雷德利战车', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]],
+          traits: '装甲I，部署：突击小队', stats: { armor: 1, pierce: 0, stealth: 0 },
+          patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 },
+                      { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ],
+          desc: '战车。附带一支突击小队。', img: 'bradley.png' },
+        { id: 'A_squad', place: 'both', name: '突击小队', shape: [[0,0],[0,1],[0,2]],
+          traits: '轻步兵', stats: { armor: 0, pierce: 0, stealth: 0 },
+          patterns: [ { name: '1x3扫射', type: 'attack', w: 3, h: 1 } ],
+          desc: '由布雷德利释放的步兵单位。', hidden: true, img: 'black.png' },
+        { id: 'A_m109', place: 'land', name: 'M109帕拉丁', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]],
+          traits: '破甲II', stats: { armor: 0, pierce: 2, stealth: 0 },
+          patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ],
+          desc: '榴弹炮。', img: 'm109.png' },
+        { id: 'A_a10', place: 'both', name: 'A10疣猪', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]],
+          traits: '破甲II', stats: { armor: 0, pierce: 2, stealth: 0 },
+          patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 },
+                      { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ],
+          desc: '攻击机。', img: 'a10.png' }
+    ]
+});

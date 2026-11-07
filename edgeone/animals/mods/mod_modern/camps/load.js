@@ -13,11 +13,40 @@ M._reg = M._reg || {                           // 活容器: mod.js 注册表引
 };
 M._finalized = false;
 
-/* 阵营注册(camps/*.js 调用; load.js 未就绪时排队, 就绪后 flush) */
+/* 阵营注册(camps/*.js 调用; 数据校验不过 → 拒绝并输出格式原因) */
 M.registerCamp = function (id, data) {
-    M._camps[id] = Object.assign({ id: id, name: '阵营 ' + id, units: [] },
-        data);
-    if (M._pendingFlush) M.finalize();
+    try {
+        if (!id || typeof id !== 'string') throw new Error('阵营 id 缺失');
+        if (!data || typeof data !== 'object')
+            throw new Error('第二个参数不是对象(格式问题)');
+        if (!Array.isArray(data.units))
+            throw new Error('units 不是数组(格式问题)');
+        for (const u of data.units)
+            if (!u || typeof u.id !== 'string' || !u.id
+                || !Array.isArray(u.shape))
+                throw new Error('存在单位缺少 id 或 shape(格式问题: '
+                    + JSON.stringify(u && u.id) + ')');
+        /* 全局 id = 阵营id_文件内id —— 文件内 id 只要求阵营内不重复,
+         * 跨阵营天然不冲突(如 A 的 A_m1 与 cs 的 A_m1 → A_A_m1 / cs_A_m1) */
+        const seen = new Set();
+        const units = data.units.map(u => {
+            const full = id + '_' + u.id;
+            if (seen.has(full))
+                throw new Error('单位 id 在阵营内重复: ' + u.id);
+            seen.add(full);
+            const n = Object.assign({}, u, { id: full, _fileId: u.id });
+            return n;
+        });
+        const camp = Object.assign(
+            { id: id, name: '阵营 ' + id, units: [] }, data);
+        camp.units = units;
+        M._camps[id] = camp;
+        return true;
+    } catch (e) {
+        console.warn('[现代战争] 阵营注册失败(' + (id || '未知') + '): '
+            + e.message);
+        return false;
+    }
 };
 M.setCamps = function (arr) { M._camps = arr; };  // 兼容占位(不使用)
 /* 已成功注册的阵营数(装载校验/大厅无阵营锁) */
@@ -30,7 +59,12 @@ M.imgBase = function () {
         + 'mod_modern/img/';
 };
 M.unitImg = function (u) {
-    return M.imgBase() + (u.img || u.id.slice(2).toLowerCase() + '.png');
+    if (u && u.img) return M.imgBase() + u.img;
+    /* 无显式图片: 按阵营内原始 id 推导(约定 A_m1 → m1.png) */
+    const fid = (u && (u._fileId || u.id)) || '';
+    const bare = fid.indexOf('_') >= 0
+        ? fid.slice(fid.indexOf('_') + 1) : fid;
+    return M.imgBase() + bare.toLowerCase() + '.png';
 };
 
 /* 按物体 id 查阵营单位(place 等扩展字段的数据源) */
@@ -82,8 +116,10 @@ M.finalize = function () {
     rules.layers = {};
     rules.overlap = { sameLayer: [] };
     const allIds = [];
-    for (const id in M._camps) {
-        for (const u of (M._camps[id].units || [])) {
+    /* 组合 id(阵营id_文件内id) 跨阵营天然唯一, 无需去重;
+     * 阵营内重复已在 registerCamp 拒绝 */
+    for (const cid in M._camps) {
+        for (const u of (M._camps[cid].units || [])) {
             allIds.push(u.id);
             if (!u.hidden) {
                 objs.push({ key: u.id, name: u.id, label: u.name, img: u.img,
@@ -113,6 +149,20 @@ M.finalize = function () {
         } catch (e) {}
     }
     M._finalized = true;
+    /* 装载汇总: 几个阵营 & 各自名称/单位数(零阵营也会明确说) */
+    try {
+        const names = Object.keys(M._camps).map(id =>
+            (M._camps[id].name || id) + '(' + id + ', '
+            + (M._camps[id].units || []).length + '单位)');
+        console.log('[现代战争] 已装载 ' + names.length + ' 个阵营: '
+            + (names.join(', ') || '无 —— 轮战不可开始'));
+    } catch (e) {}
+    /* 页面覆写重触发: camps 装载链是异步宏任务, 常晚于 boot(微任务) ——
+     * 此时 _bindUI 钩子执行时 ModModern.hooks 可能尚未就绪而走了原函数,
+     * 现代战争大厅覆写未发生。finalize 在装载链末尾补触发一次:
+     * 已有 modern-lobby 则只恢复显示, 没有则现在创建并隐藏标准大厅 */
+    try { if (typeof createModernLobby === 'function') createModernLobby(); }
+    catch (e) {}
     try { M.refreshLobby(); } catch (e) {}   // 阵营装载完成后解锁/锁定开始按钮
 };
 
@@ -139,8 +189,16 @@ function injectFactionUI(ov, gameInstance, onComplete) {
     }).join('');
     facDiv.innerHTML = '<h2 style="color:#3498db;font-size:32px;'
         + 'margin-bottom:30px;">请选择阵营</h2>'
-        + '<div style="display:flex;gap:30px;flex-wrap:wrap;">' + btns + '</div>';
+        + '<div style="display:flex;gap:30px;flex-wrap:wrap;">' + btns + '</div>'
+        + '<button id="mw-exit" style="margin-top:40px;padding:10px 30px;'
+        + 'font-size:16px;background:#26303e;color:#9ab;border:1px solid #456;'
+        + 'border-radius:6px;cursor:pointer;">退出对战</button>';
     ov.appendChild(facDiv);
+    const exitBtn = facDiv.querySelector('#mw-exit');
+    if (exitBtn) exitBtn.onclick = () => {
+        try { if (gameInstance && gameInstance._exitGame) gameInstance._exitGame(); }
+        catch (e) { console.error('[现代战争] 退出对战失败:', e); }
+    };
     facDiv.querySelectorAll('.fac-btn').forEach(b => {
         b.onclick = () => {
             facDiv.style.display = 'none';
@@ -158,8 +216,11 @@ function showArmory(ov, campId, gameInstance, onComplete) {
     armoryDiv.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;background:#1a1e1a;padding:30px;box-sizing:border-box;';
 
     armoryDiv.innerHTML = `
-        <div style="display:flex;justify-content:space-between;margin-bottom:20px;">
-            <h2 style="color:#e67e22;margin:0;font-size:36px;">军火库</h2>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
+            <div style="display:flex;align-items:center;gap:20px;">
+                <button id="arm-back" style="padding:10px 24px;font-size:20px;background:#26303e;color:#9ab;border:1px solid #456;border-radius:8px;cursor:pointer;">← 重选阵营</button>
+                <h2 style="color:#e67e22;margin:0;font-size:36px;">军火库</h2>
+            </div>
             <div style="color:#ccc;font-size:22px;">已选: <span id="arm-count" style="color:#4CAF50;font-size:30px;">0</span>/6</div>
         </div>
         <div style="display:flex;flex:1;gap:30px;min-height:0;">
@@ -176,6 +237,12 @@ function showArmory(ov, campId, gameInstance, onComplete) {
     const gridArea = armoryDiv.querySelector('#gridArea');
     const listDiv = armoryDiv.querySelector('#selected-list');
     const confirmBtn = armoryDiv.querySelector('#confirm-armory');
+
+    /* 重选阵营: 丢弃当前勾选, 回到阵营选择页 */
+    armoryDiv.querySelector('#arm-back').onclick = () => {
+        selectedIds = [];
+        injectFactionUI(ov, gameInstance, onComplete);
+    };
 
     const render = () => {
         gridArea.innerHTML = '';
@@ -207,7 +274,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
 
             card.onclick = () => {
                 if (selectedIds.includes(u.id)) { selectedIds = selectedIds.filter(id => id !== u.id); }
-                else { if (selectedIds.length >= 6) return alert("最多6个"); selectedIds.push(u.id); }
+                else { if (selectedIds.length >= 6) return; selectedIds.push(u.id); }   // 满 6: 点新单位无效(无弹窗)
                 render();
             };
             gridArea.appendChild(card);
@@ -224,6 +291,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
         });
 
         armoryDiv.querySelector('#arm-count').textContent = selectedIds.length;
+        /* 确认条件: 必须选满 6 个 */
         confirmBtn.dataset.ready = selectedIds.length === 6 ? '1' : '0';
         if (selectedIds.length === 6) { confirmBtn.style.background = '#4CAF50'; confirmBtn.style.color = '#fff'; confirmBtn.style.cursor = 'pointer'; confirmBtn.style.boxShadow = '0 0 25px rgba(76,175,80,0.8)'; }
         else { confirmBtn.style.background = '#555'; confirmBtn.style.color = '#aaa'; confirmBtn.style.cursor = 'not-allowed'; confirmBtn.style.boxShadow = 'none'; }
@@ -232,10 +300,15 @@ function showArmory(ov, campId, gameInstance, onComplete) {
     render();
 
     confirmBtn.onclick = () => {
-        if (selectedIds.length !== 6) return;
+        if (selectedIds.length !== 6) return;   // 必须选满 6 个
         try {
             const P = gameInstance.hs.order[gameInstance.hs.idx];
             P.objs = P.objs.filter(o => selectedIds.includes(o.key));
+            {   /* 跨阵营同 id 去重: 同一单位只留一个实例 */
+                const seen = new Set();
+                P.objs = P.objs.filter(o =>
+                    seen.has(o.key) ? false : (seen.add(o.key), true));
+            }
 
             P.objs.forEach(o => {
                 const data = units.find(u => u.id === o.key);
@@ -269,14 +342,22 @@ function showArmory(ov, campId, gameInstance, onComplete) {
             gameInstance.myObjs = P.objs;
 
             if (typeof OBJECTS !== 'undefined') {
-                OBJECTS.length = 0;
+                /* OBJECTS 保持全集不收缩 —— 收缩会让其他玩家的击沉图像/
+                 * 摆位绘制查不到 key(换人开火 'reading cells' 崩溃)。
+                 * 这里只补入缺失的定义(如召唤小队) */
                 P.objs.forEach(o => {
-                    OBJECTS.push({
-                        key: o.key, name: o.name, cells: o.base, _adj: [0, 0],
-                        img: o._img || M.unitImg({ id: o.key })
-                    });
+                    if (OBJECTS.some(d => d.key === o.key)) return;
+                    const u = M.unitByKey(o.key);
+                    OBJECTS.push({ key: o.key,
+                        name: o.name || (u && u.name) || o.key,
+                        cells: (u && u.shape) || o.base || [[0, 0]],
+                        _adj: [0, 0], img: o._img
+                            || ((u && u.img) ? M.imgBase() + u.img
+                                : M.unitImg({ id: o.key })) });
                 });
             }
+            /* 坞=本方物体(OBJECTS 临时换内容构建后还原全集) */
+            M.buildDockFor(gameInstance);
         } catch (e) {
             console.error("部署处理失败:", e);
         }
@@ -328,6 +409,37 @@ function createModernLobby() {
         <button onclick="if(window.game) window.game._openMods()" style="padding:10px 30px;font-size:16px;background:#26303e;color:#9ab;border:1px solid #456;border-radius:6px;cursor:pointer;">模组管理器</button>
     `;
     document.body.appendChild(lobby);
+    /* 恢复上局(出错自修复保存的快照): 快进到战斗阶段并应用摆位/回合 */
+    if (M.hasSave()) {
+        const rb = document.createElement('button');
+        rb.textContent = '恢复上局（实验性）';
+        rb.style.cssText = 'padding:12px 40px;font-size:18px;'
+            + 'background:#2c6e8f;color:#fff;border:none;'
+            + 'border-radius:10px;cursor:pointer;margin-bottom:16px;';
+        rb.onclick = () => {
+            lobby.style.display = 'none';
+            try {
+                if (!g.game) return;
+                let snap = null;
+                try { snap = JSON.parse(
+                    localStorage.getItem('modModernSave') || 'null'); }
+                catch (e) {}
+                if (!snap || !snap.n) return;
+                g.game.startHotseat(snap.n);        // 重建新局(含坞/交接)
+                if (M.tryRestore(g.game)) {
+                    g.game.phase = 'battle';
+                    if (g.game._hsBattle) g.game._hsBattle();
+                    g.game.hs.turn = snap.turn;     // _hsBattle 会清零, 再回填
+                    if (g.game._hsDrawAll) g.game._hsDrawAll();
+                    if (g.game.setStatus)
+                        g.game.setStatus('已恢复上局（实验性自修复），'
+                            + '继续开火即可');
+                    localStorage.removeItem('modModernSave');
+                }
+            } catch (e) { console.error('[现代战争] 恢复上局失败:', e); }
+        };
+        lobby.insertBefore(rb, lobby.querySelector('#mwStart'));
+    }
     let playerCount = 2;
     const cnt = lobby.querySelector('#mw-count');
     lobby.querySelector('#mwDec').onclick = () => { playerCount = Math.max(2, playerCount - 1); cnt.textContent = playerCount; };
@@ -533,11 +645,149 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
 }
 
 /* ---- 流程钩子(mod.js 的 patches 全部委托到这里; prev 由 mod.js 传入) ---- */
+/* ---- 出错自修复: 局面快照 ----
+ * saveState: 轮战局面(玩家物体摆位/命中/圈叉/存活 + 共用地形 + 回合游标)
+ * 存 localStorage('modModernSave'); tryRestore: 把快照应用回
+ * 刚 startHotseat 的新局(按 key 匹配物体, 隐藏召唤单位现造) */
+M.saveState = function (game) {
+    if (!game || !game.hs || !game.hs.order || !game.hs.order.length)
+        return false;
+    const snap = {
+        v: 1, n: game.hs.n, idx: game.hs.idx, turn: game.hs.turn,
+        phase: game.phase, mode: game.mode, flyOn: !!game.flyOn,
+        terrain: game.hs.order[0].terrain,
+        players: game.hs.order.map(p => ({
+            uid: p.uid, name: p.name, alive: p.alive,
+            moves: p.moves || {},
+            objs: (p.objs || []).filter(o => o && o.key).map(o => ({
+                key: o.key, rot: o.rot || 0, mirror: o.mirror || 0,
+                r: o.r, c: o.c, placed: !!o.placed,
+                hits: Array.from(o.hits || []),
+                parentId: o.parentId || null,
+            })),
+        })),
+    };
+    try {
+        localStorage.setItem('modModernSave', JSON.stringify(snap));
+        return true;
+    } catch (e) { return false; }
+};
+M.hasSave = function () {
+    try { return !!JSON.parse(localStorage.getItem('modModernSave') || 'null'); }
+    catch (e) { return false; }
+};
+/* 控制台自修复命令: ModModern.recover()
+ * 保存当前局面并重载页面; 重载后大厅出现"恢复上局（实验性）"可继续 */
+M.recover = function () {
+    let saved = false;
+    try { saved = M.saveState(window.game); } catch (e) {}
+    console.log('[现代战争] 自修复: '
+        + (saved ? '局面已保存, 重载后大厅可"恢复上局"' : '无局可存(纯重载)')
+        + ', 重载页面…');
+    setTimeout(() => { try { location.reload(); } catch (e) {} }, 300);
+    return saved ? '已保存, 正在重载…' : '无局可存, 正在重载…';
+};
+/* 控制台只存不重载: ModModern.save() */
+M.save = function () { return M.saveState(window.game); };
+M.tryRestore = function (game) {
+    let snap = null;
+    try { snap = JSON.parse(localStorage.getItem('modModernSave') || 'null'); }
+    catch (e) {}
+    if (!snap || !game || !game.hs || !game.hs.order) return false;
+    try {
+        if (snap.n && game.hs.n !== snap.n) return false;   // 人数变了不恢复
+        if (snap.terrain)
+            game.hs.order.forEach(p => { p.terrain = snap.terrain; });
+        for (let i = 0; i < game.hs.order.length
+            && i < snap.players.length; i++) {
+            const P = game.hs.order[i], S = snap.players[i];
+            P.alive = S.alive; P.moves = S.moves || {};
+            for (const so of S.objs || []) {
+                let o = P.objs.find(x => x.key === so.key);
+                if (!o) {
+                    /* 隐藏召唤单位(如突击小队)不在新局物体表: 现造 */
+                    try {
+                        const Ctor = P.objs[0] && P.objs[0].constructor;
+                        if (!Ctor) continue;
+                        const u = M.unitByKey(so.key);
+                        o = new Ctor({ key: so.key, name: (u && u.name)
+                            || so.key, cells: (u && u.shape) || [[0, 0]],
+                            _adj: [0, 0], img: 'img/black.png' });
+                        o.traitsStr = (u && u.traits) || '';
+                        o.patterns = (u && u.patterns) || [];
+                        o.stats = (u && u.stats)
+                            || { armor: 0, pierce: 0, stealth: 0 };
+                        o.parentId = so.parentId || null;
+                        P.objs.push(o);
+                    } catch (e) { continue; }
+                }
+                o.rot = so.rot; o.mirror = so.mirror;
+                o.r = so.r; o.c = so.c; o.placed = so.placed;
+                o.hits = new Set(so.hits || []);
+            }
+        }
+        game.hs.idx = snap.idx; game.hs.turn = snap.turn;
+        return true;
+    } catch (e) { console.error('[现代战争] 恢复失败:', e); return false; }
+};
+
+/* 部署坞=当前玩家物体: OBJECTS 在部署期持久等于坞内容 ——
+ * 核心 _drawDock/_grab 都按下标取 OBJECTS[i], 错位会导致拖不动/画错;
+ * 战斗开始/开火后由 ensureSuperset 恢复全集(击沉图像等查表需要) */
+M.buildDockFor = function (game) {
+    if (!game || typeof game._buildDock !== 'function'
+        || typeof OBJECTS === 'undefined') return;
+    const seen = new Set();
+    OBJECTS.length = 0;
+    (game.myObjs || []).forEach(o => {
+        if (!o || !o.key || seen.has(o.key)) return;
+        seen.add(o.key);
+        const u = M.unitByKey(o.key);
+        OBJECTS.push({ key: o.key, name: (u && u.name) || o.key,
+            cells: (u && u.shape) || o.base || [[0, 0]],
+            _adj: [0, 0], img: (u && u.img) ? M.imgBase() + u.img
+                : M.unitImg({ id: o.key }) });
+    });
+    game._buildDock();
+};
+/* 全集恢复: OBJECTS = 全部阵营全部单位(可见+隐藏召唤) ——
+ * 战斗期绘制(击沉图像/摆位/其他玩家)统一查表用 */
+M.ensureSuperset = function (game) {
+    if (typeof OBJECTS === 'undefined') return;
+    const need = new Set();
+    const players = (game && game.hs && game.hs.order) || [];
+    for (const P of players)
+        for (const o of (P.objs || []))
+            if (o && o.key) need.add(o.key);
+    const have = new Set(OBJECTS.map(d => d.key));
+    let missing = false;
+    for (const k of need) if (!have.has(k)) { missing = true; break; }
+    if (!missing && OBJECTS.length) return;   // 已是超集(非空)
+    OBJECTS.length = 0;
+    for (const cid in M._camps)
+        for (const u of (M._camps[cid].units || []))
+            OBJECTS.push({ key: u.id, name: u.name, cells: u.shape,
+                _adj: [0, 0], img: M.unitImg(u) });
+};
+
 M.hooks = {
     bindUI(prev) {
         ensureCoreCanPlace();          /* Core 重建后重包 place 校验 */
         const r = prev.call(this);     /* 原 _bindUI 无参 */
         setTimeout(() => { try { createModernLobby(); } catch (e) {} }, 100);
+        /* 刷新自动保存上局(仅现代战争): beforeunload 时写快照,
+         * 重载后大厅"恢复上局（实验性）"可继续 */
+        if (typeof window !== 'undefined' && !window._mwAutoSave) {
+            window._mwAutoSave = true;
+            window.addEventListener('beforeunload', () => {
+                try {
+                    const g2 = window.game;
+                    if (g2 && g2.mode === 'hs' && g2._isModern
+                        && (g2.phase === 'battle' || g2.phase === 'deploy'))
+                        M.saveState(g2);
+                } catch (e) {}
+            });
+        }
         if (typeof window !== 'undefined' && !window._mwKeyBound) {
             window._mwKeyBound = true;
             window.addEventListener('keydown', (e) => {
@@ -572,25 +822,35 @@ M.hooks = {
         try {
             const dock = document.getElementById('attack-dock');
             if (dock) dock.remove();
+            /* 清理开战时的底部滚动余量 */
+            document.body.style.paddingBottom = '';
+            const wrap = document.getElementById('hsWrap');
+            if (wrap) wrap.style.marginBottom = '';
             createModernLobby();
         } catch (e) {}
         return r;
     },
     startHotseat(prev, n) {
-        /* OBJECTS 灌入全部已注册阵营的可见单位(图片在 img/) */
+        /* OBJECTS 灌入全部已注册阵营的可见单位(图片在 img/);
+         * 跨阵营同 id 去重 —— 否则物体坞同一单位出现多份 */
         if (typeof OBJECTS !== 'undefined') {
             OBJECTS.length = 0;
-            for (const id in M._camps)
-                (M._camps[id].units || []).filter(u => !u.hidden).forEach(u => {
-                    OBJECTS.push({ key: u.id, name: u.name, cells: u.shape,
-                        _adj: [0, 0], img: M.unitImg(u) });
-                });
+            const seen = new Set();
+            for (const cid in M._camps)
+                (M._camps[cid].units || []).filter(u => !u.hidden)
+                    .forEach(u => {
+                        if (seen.has(u.id)) return;
+                        seen.add(u.id);
+                        OBJECTS.push({ key: u.id, name: u.name, cells: u.shape,
+                            _adj: [0, 0], img: M.unitImg(u) });
+                    });
         }
         ensureCoreCanPlace();
         /* 坞图标随 OBJECTS 重建: 否则 _drawDock 读 OBJECTS[i] 越界
          * → game.js:2126 "Cannot read properties of undefined (reading 'key')" */
         try { if (this._buildDock) this._buildDock(); } catch (e) {}
         const r = prev.call(this, n);
+        this._isModern = true;         // 标记: 现代战争实例(刷新自动存档用)
         try {
             if (this.mode === 'hs' && this.hs && this.hs.order) {
                 for (let i = 0; i < this.hs.order.length; i++) {
@@ -635,6 +895,114 @@ M.hooks = {
         }
         return prev.call(this);
     },
+    /* 部署确认门控: 现代轮战允许部分上场 —— 已摆 ≥1 即可确认
+     * (未摆的不部署, 一个阵营的物体不必全部上场);
+     * 0 个已摆/非轮战 → 走原逻辑 */
+    deployCheck(prev) {
+        if (this.mode === 'hs' && this.myObjs && this.myObjs.length) {
+            this._refreshLegality();
+            const placedN = this.myObjs.filter(o => o.placed).length;
+            if (placedN >= 1) {
+                const left = this.myObjs.length - placedN;
+                if (left > 0)
+                    this.setStatus('已部署 ' + placedN + ' 个，'
+                        + left + ' 个未上场（不计入本局）');
+                return true;
+            }
+        }
+        return prev.call(this);
+    },
+    /* 确认按钮状态: 轮战部署阶段按"已摆 ≥1"判定(核心按"全部已摆")。
+     * 按钮赋值点分散在多个摆位流程里且先于本钩子同步执行,
+     * 同步修一次 + 0ms 异步再修一次兜底覆盖 */
+    refreshLegality(prev) {
+        const r = prev.call(this);
+        if (this.mode === 'hs' && typeof document !== 'undefined') {
+            const fix = () => {
+                const cb = document.getElementById('confirmBtn');
+                if (cb && this.phase === 'deploy')
+                    cb.disabled = !(this.myObjs
+                        && this.myObjs.some(o => o.placed));
+            };
+            fix();
+            setTimeout(fix, 0);
+        }
+        return r;
+    },
+    /* drawAll 自愈: 换人/重选阵营等路径下 OBJECTS 与 坞图标、myObjs 可能
+     * 错位 —— 核心绘制对三者一致性有硬假设(OBJECTS[i] 越界读 'key',
+     * OBJECTS.find(key).cells 读 'cells')。每次绘制前廉价检查并修复:
+     *   1) myObjs 有 key 不在 OBJECTS → 从阵营注册表补入定义;
+     *   2) 坞图标数 !== OBJECTS 数 → 重建物体坞 */
+    drawAllHeal(prev) {
+        try {
+            if (this.mode === 'hs' && typeof OBJECTS !== 'undefined'
+                && this._buildDock) {
+                if (this.phase === 'deploy') {
+                    /* 部署期: OBJECTS 必须等于当前玩家坞内容 ——
+                     * 核心 _drawDock/_grab 按下标取 OBJECTS[i],
+                     * 错位会导致拖不动/抓错单位 */
+                    const mine = new Set((this.myObjs || [])
+                        .map(o => o && o.key));
+                    const objKeys = new Set(OBJECTS.map(d => d.key));
+                    const same = mine.size === objKeys.size
+                        && [...mine].every(k => objKeys.has(k));
+                    if (!same || !this._dockIcons
+                        || this._dockIcons.length !== OBJECTS.length)
+                        M.buildDockFor(this);
+                } else {
+                    M.ensureSuperset(this);   // 战斗期: 全集查表
+                }
+            }
+        } catch (e) {}
+        return prev.call(this);
+    },
+    /* 胜利奖杯(自标准动物海战移植): 对局结束在赢家名条上播放 🏆 */
+    endGame(prev, msg, winnerUid) {
+        const r = prev.call(this, msg, winnerUid);
+        try {
+            if (winnerUid && typeof this._crownFly === 'function')
+                this._crownFly(winnerUid);   // 播完常驻赢家名条上方
+        } catch (e) { /* 演出层异常不影响对局 */ }
+        return r;
+    },
+    /* 🏆 从屏幕中央巨大淡入, 飞到赢家名条上方落位常驻 ——
+     * 全程文档坐标随滚动; 退出对战由核心 _backToMenu 清理 .winTrophy */
+    crownFly(winnerUid) {
+        if (typeof document === 'undefined') return;
+        const t = this._winnerPlate && this._winnerPlate(winnerUid);
+        if (!t) return;
+        const m = t.parentElement || t;
+        if (m.querySelector('.winTrophy')) return;
+        const sx = (typeof window !== 'undefined' ? window.scrollX : 0);
+        const sy = (typeof window !== 'undefined' ? window.scrollY : 0);
+        const iw = (typeof window !== 'undefined' && window.innerWidth) || 800;
+        const ih = (typeof window !== 'undefined' && window.innerHeight) || 600;
+        const c = document.createElement('span');
+        c.className = 'winTrophy';
+        c.textContent = '\uD83C\uDFC6';   // 🏆
+        c.style.cssText = 'position:absolute;z-index:60;pointer-events:none;'
+            + 'line-height:1;font-size:170px;opacity:0;left:'
+            + Math.round(sx + iw / 2) + 'px;top:' + Math.round(sy + ih / 2)
+            + 'px;transform:translate(-50%,-50%) scale(.3);'
+            + 'transition:opacity .55s ease, transform .55s ease;';
+        document.body.appendChild(c);
+        const raf = typeof requestAnimationFrame === 'function'
+            ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+        raf(() => raf(() => {
+            c.style.opacity = '1';
+            c.style.transform = 'translate(-50%,-50%) scale(1)';
+        }));
+        setTimeout(() => {
+            if (!c.isConnected) return;
+            const rc = t.getBoundingClientRect();
+            c.style.transition = 'left .7s cubic-bezier(.3,.7,.3,1),'
+                + 'top .7s cubic-bezier(.3,.7,.3,1), font-size .7s ease;';
+            c.style.left = Math.round(sx + rc.left + rc.width / 2) + 'px';
+            c.style.top = Math.round(sy + rc.top - 34) + 'px';
+            c.style.fontSize = '44px';
+        }, 650);
+    },
     hsClick(prev, P, r, c) {
         if (this.mode === 'hs' && !(this._skillOn && this._skillOn())) return;
         return prev.call(this, P, r, c);
@@ -662,8 +1030,23 @@ M.hooks = {
         }
         return r;
     },
-    hsBattle(prev) { const r = prev.call(this); updateAttackDock(this); return r; },
+    hsBattle(prev) {
+        try { M.ensureSuperset(this); } catch (e) {}
+        const r = prev.call(this);
+        /* 底部滚动余量: 固定攻击坞(约 90px 高)会压住最后一排海图,
+         * 给页面加等高 padding, 下方可滚动露出完整海图 */
+        try {
+            if (typeof document !== 'undefined') {
+                document.body.style.paddingBottom = '170px';
+                const wrap = document.getElementById('hsWrap');
+                if (wrap) wrap.style.marginBottom = '170px';
+            }
+        } catch (e) {}
+        updateAttackDock(this);
+        return r;
+    },
     hsAfterShot(prev, me, keepTurn) {
+        try { M.ensureSuperset(this); } catch (e) {}
         const r = prev.call(this, me, keepTurn);   /* 此前 prev 顶替 me:
             indexOf(me)=-1 → 回合永远轮到 order[0] */
         updateAttackDock(this); return r;

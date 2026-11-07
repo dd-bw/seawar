@@ -30,6 +30,13 @@ function requiresOf(id) {
     return (d && d.requires)
         || (global.MODS_META[id] && global.MODS_META[id].requires) || [];
 }
+/* OR 前置(requiresAny): 数组内任一模组已启用即满足, 如
+ * 苍蝇机制 = 标准动物海战 / 现代战争 二选一 */
+function requiresAnyOf(id) {
+    const d = global.MODS_REG[id];
+    return (d && d.requiresAny)
+        || (global.MODS_META[id] && global.MODS_META[id].requiresAny) || [];
+}
 function metaName(id) {
     const m = metaOf(id);
     return (m && m.name) || id;
@@ -39,7 +46,12 @@ function metaName(id) {
  * 返回成功条数; 单个失败(404/坏 JSON)跳过, 由旧路径兜底装载该模组 */
 function loadModMeta(dirs, bases) {
     const bs = bases || ['mods/', '/mods/', '../mods/'];
-    if (typeof fetch !== 'function' || typeof document === 'undefined')
+    /* 协议守卫: file:// 下 fetch 一律被 CORS 拒绝(只会刷一屏红字),
+     * 直接返 0 让调用方走旧路径全量装载 mod.js */
+    const http = typeof location !== 'undefined'
+        && (location.protocol === 'http:'
+            || location.protocol === 'https:');
+    if (!http || typeof document === 'undefined')
         return Promise.resolve(0);
     const V = '?v=' + Date.now();
     return Promise.all((dirs || []).map(dir => new Promise(res => {
@@ -53,6 +65,7 @@ function loadModMeta(dirs, bases) {
                         global.MODS_META[dir] = {
                             meta: j.meta || {},
                             requires: j.requires || [],
+                            requiresAny: j.requiresAny || [],
                         };
                     res(dir);
                 })
@@ -346,6 +359,15 @@ function resolveOrder(want, reg) {
                 + ' 要求前置模组 "' + r + '", 但其未加载');
             visit(r, chain.concat(id));
         }
+        /* OR 前置: 数组内任一模组已启用即满足(苍蝇机制=标准/现代 二选一) */
+        const any = requiresAnyOf(id);
+        if (any.length) {
+            const enabled = any.filter(r => inList.has(r));
+            if (!enabled.length)
+                errors.push(nameOf(id) + ' 需要前置模组之一: '
+                    + any.map(nameOf).join(' / ') + '（当前均未启用）');
+            else for (const r of enabled) visit(r, chain.concat(id));
+        }
     };
     for (const id of want || []) visit(id, []);
     // 稳定拓扑: 前置必须排在依赖之前(尽量保持用户相对顺序)
@@ -355,7 +377,9 @@ function resolveOrder(want, reg) {
         while (moved && guard++ < 100) {
             moved = false;
             for (let i = 0; i < order.length; i++) {
-                for (const r of requiresOf(order[i])) {
+                for (const r of requiresOf(order[i])
+                    .concat(requiresAnyOf(order[i])
+                        .filter(x => inList.has(x)))) {
                     const j = order.indexOf(r);
                     if (j > i) {
                         const dep = order[i];
@@ -619,11 +643,15 @@ function managerUI(onApply) {
         info.style.cssText = 'flex:1;min-width:0;';
         const reqName = rid => metaName(rid);
         const reqs = requiresOf(id);
+        const any = requiresAnyOf(id);
         const req = reqs.length
             ? ' <span style="color:#c96;font-size:11px">[需前置: '
                 + reqs.map(reqName).join(', ') + ']</span>' : '';
+        const reqA = any.length
+            ? ' <span style="color:#c96;font-size:11px">[前置二选一: '
+                + any.map(reqName).join(' / ') + ']</span>' : '';
         const m = metaOf(id) || {};
-        info.innerHTML = '<b>' + (m.name || id) + '</b>' + req
+        info.innerHTML = '<b>' + (m.name || id) + '</b>' + req + reqA
             + '<div style="font-size:12px;color:#9ab;white-space:normal">'
             + (m.desc || '') + '</div>';
         row.appendChild(info);
@@ -802,7 +830,7 @@ const ModEngine = {
     compileHooks, runHookFn,
     registerMod, resolveOrder, applyMods, setPath, deepMerge,
     runChain, firstHit, managerUI, modsToast, loadModScripts, modBase,
-    metaOf, metaName, requiresOf, loadModMeta,
+    metaOf, metaName, requiresOf, requiresAnyOf, loadModMeta,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = ModEngine;
 global.ModEngine = ModEngine;

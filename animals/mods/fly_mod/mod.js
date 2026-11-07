@@ -14,12 +14,14 @@ g.ModEngine.registerMod('fly_mod', {
     meta: {
         name: '苍蝇机制',
         apiVersion: 2,
-        defaultOn: true,   // 默认启用(与标准动物海战一同作为基础组合)
+        defaultOn: false,   // 可选模组: 需在管理器手动启用
         desc: '每方一只 1x1 苍蝇: 不可摆放物, 每回合随机游走, '
-            + '被打中直接判整队阵亡。要求前置: 标准动物海战。',
+            + '被打中直接判整队阵亡。前置: 标准动物海战 / 现代战争 二选一。',
     },
-    /* 前置模组: 缺失/未加载/排序在后时, "应用"阶段会被拦截或自动修正顺序 */
-    requires: ['mode_default'],
+    /* 前置模组: 缺失/未加载/排序在后时, "应用"阶段会被拦截或自动修正顺序。
+     * requiresAny: 二选一前置 —— 标准动物海战 或 现代战争 任一已启用即可 */
+    requires: [],
+    requiresAny: ['mode_default', 'mod_modern'],
 
     /* ---- 苍蝇运行参数(记录用, 实际行为由下方 patches/hook 决定) ---- */
     rules: {
