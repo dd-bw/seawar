@@ -299,7 +299,9 @@ function showArmory(ov, campId, gameInstance, onComplete) {
 
     render();
 
-    confirmBtn.onclick = () => {
+    /* 确认部署处理函数(内含条件检测: 必须选满 6 个) ——
+     * 按钮 onclick 与回车路由绑定同一函数 */
+    const doConfirm = () => {
         if (selectedIds.length !== 6) return;   // 必须选满 6 个
         try {
             const P = gameInstance.hs.order[gameInstance.hs.idx];
@@ -356,7 +358,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                                 : M.unitImg({ id: o.key })) });
                 });
             }
-            /* 坞=本方物体(OBJECTS 临时换内容构建后还原全集) */
+            /* 坞=本方物体(部署期 OBJECTS 持久=坞内容) */
             M.buildDockFor(gameInstance);
         } catch (e) {
             console.error("部署处理失败:", e);
@@ -365,6 +367,8 @@ function showArmory(ov, campId, gameInstance, onComplete) {
         ov.style.display = 'none';
         onComplete();
     };
+    confirmBtn.onclick = doConfirm;
+    M._armoryConfirm = doConfirm;      // 回车路由绑定同一函数
 }
 
 /* 大厅开始按钮随阵营装载状态刷新:
@@ -790,27 +794,39 @@ M.hooks = {
         }
         if (typeof window !== 'undefined' && !window._mwKeyBound) {
             window._mwKeyBound = true;
+            /* 回车统一路由(单一权威, 仅现代战争):
+             *   交接期: 军火库可见→确认(须选满6) / 阵营页可见→选阵营 /
+             *           都不可见→"我是玩家n"按钮(进选阵营)
+             *   部署期: 不接管(核心 _bindUI 的 Enter=确认部署, 单一来源) */
             window.addEventListener('keydown', (e) => {
                 const g2 = window.game; if (!g2) return;
                 const tag = e.target && e.target.tagName;
                 if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-                if (e.key === 'p' || e.key === 'P') { e.stopImmediatePropagation(); e.preventDefault(); return; }
-                if (e.key === 'Enter' && g2.phase === 'hs-handoff') {
-                    if (!M.campCount()) return;   // 无已装载阵营: 快捷键忽略
-                    const arm = document.getElementById('mw-armory');
-                    const fac = document.getElementById('mw-faction');
-                    e.stopImmediatePropagation(); e.preventDefault();
-                    if (arm) {
-                        const cb = document.getElementById('confirm-armory');
-                        if (cb && cb.dataset.ready === '1') cb.click();
-                    } else if (fac) {
-                        const fb = fac.querySelector('.fac-btn');
-                        if (fb) fb.click();
-                    } else {
-                        const myBtn = (document.getElementById('hsOv') || { querySelector: () => null }).querySelector('button[data-mw]');
+                if (g2._isModern && (e.key === 'p' || e.key === 'P')) {
+                    e.stopImmediatePropagation(); e.preventDefault(); return;
+                }
+                if (e.key !== 'Enter' || !g2._isModern
+                    || g2.phase !== 'hs-handoff') return;
+                if (!M.campCount()) return;   // 无已装载阵营: 快捷键忽略
+                e.stopImmediatePropagation(); e.preventDefault();
+                const arm = document.getElementById('mw-armory');
+                const fac = document.getElementById('mw-faction');
+                if (arm) {
+                    /* 确认部署函数(内含选满 6 检测, 不符则静默) */
+                    if (typeof M._armoryConfirm === 'function')
+                        M._armoryConfirm();
+                } else if (fac) {
+                    const fb = fac.querySelector('.fac-btn');
+                    if (fb) fb.click();
+                } else {
+                    /* "我是玩家n" 函数本体 */
+                    if (typeof M._handoffGo === 'function') M._handoffGo();
+                    else {
+                        const myBtn = (document.getElementById('hsOv')
+                            || { querySelector: () => null })
+                            .querySelector('button[data-mw]');
                         if (myBtn) myBtn.click();
                     }
-                    return;
                 }
             }, true);
         }
@@ -853,8 +869,11 @@ M.hooks = {
         this._isModern = true;         // 标记: 现代战争实例(刷新自动存档用)
         try {
             if (this.mode === 'hs' && this.hs && this.hs.order) {
+                /* 地形: 核心 startHotseat 已生成全员共用一张
+                 * (且经 _canPlaceAll 用现代单位校验过) —— 此处不再逐玩家
+                 * 重生成: genTerrain 是拒绝采样+全量摆位校验, 单次数百 ms,
+                 * 之前逐玩家重复生成 N 次即"开始轮战"数秒卡顿 */
                 for (let i = 0; i < this.hs.order.length; i++) {
-                    if (g.Core && typeof g.Core.genTerrain === 'function') this.hs.order[i].terrain = g.Core.genTerrain();
                     this.hs.order[i]._armorHits = new Set();
                     this.hs.order[i]._usedPatterns = new Set();
                 }
@@ -1009,6 +1028,13 @@ M.hooks = {
     },
     hsHandoff(prev) {
         const r = prev.call(this);
+        /* 回车重绑定: 现代流程接管交接页回车(选阵营→军火库→确认),
+         * 移除核心的 _hsHandoffKey —— 否则与本地路由双触发:
+         * core 直接 origBtn.click() 跳过选阵营/军火库, 引起错乱 */
+        try {
+            if (this._hsHandoffKey)
+                window.removeEventListener('keydown', this._hsHandoffKey);
+        } catch (e) {}
         const ov = document.getElementById('hsOv');
         if (!ov) return r;
         const origBtn = ov.querySelector('button');
@@ -1017,15 +1043,18 @@ M.hooks = {
             const me = this.hs.order[this.hs.idx];
             const myBtn = document.createElement('button');
             myBtn.setAttribute('data-mw', '1');
-            myBtn.textContent = '我是' + me.name + '，选择装备';
+            myBtn.textContent = '我是' + me.name;
             myBtn.style.cssText = 'font-size:16px;padding:10px 22px;margin-top:10px;cursor:pointer;background:#4CAF50;color:#fff;border:none;border-radius:6px;z-index:901;position:relative;';
-            myBtn.onclick = () => {
+            /* "我是玩家n" 处理函数(回车路由绑定同一函数) */
+            const goSelect = () => {
                 ov.style.display = 'none';
                 injectFactionUI(ov, this, () => {
                     origBtn.click();
                     setTimeout(() => { this._buildDock(); this.drawAll(); }, 50);
                 });
             };
+            myBtn.onclick = goSelect;
+            M._handoffGo = goSelect;
             ov.appendChild(myBtn);
         }
         return r;
