@@ -2,12 +2,11 @@
  * 本文件只保留: 模组元信息 + camps/ 引擎与阵营文件的自动发现装载 + 钩子委托。
  * 游戏流程在 camps/load.js; 阵营数据在 camps/*.js(自注册, 自动识别, 无硬编码清单)。
  *
- * ★ 阵营文件自动发现(三级策略, 见 discover(), 无硬编码清单):
- *   1) 部署 API /api/mod-files/mod_modern/camps(服务端 fs 枚举, 同 /api/mods)
- *   2) camps/ 目录列表解析 .js 链接; 以下划线开头或后缀非 .js 的不作为阵营文件
- *   3) file:// 学习清单兜底(localStorage; 不做 camp_N 试探)
- *   装载后注册数未增长(执行报错/数据坏)或 404 的文件直接跳过, 不影响其他阵营。
- * ★ 新增阵营 = img/ 放图片(可在阵营数据 icon 字段引用作图标) + camps/ 放 .js。
+ * ★ 阵营文件自动发现: camps/ 下 camp_N.js 纯顺延探测 —— N 从 1 开始
+ *   逐个装载(脚本执行后注册数增长才算成功), 404/加载失败/未注册即停止;
+ *   无上限、无硬编码清单、无学习清单(localStorage), http 与 file:// 同策略。
+ * ★ 新增阵营 = img/ 放图片(可在阵营数据 icon 字段引用作图标)
+ *   + camps/ 放 camp_N.js(N 接着已有最大编号往下排)。
  * ★ 新玩法/功能才需要改 camps/load.js。 */
 (function (g) {
 'use strict';
@@ -70,78 +69,37 @@ M.loadCampFiles = function (names, done) {
     next();
 };
 
-/* file:// 兜底: 学习清单(上次 http 发现成功写回的清单) 优先装载,
- * 再按 camp_N 命名约定顺延探测新文件 —— 离线无法枚举目录,
- * 探测尾部的 ERR_FILE_NOT_FOUND 是正常停止信号 */
-function fallbackDiscover(done) {
-    let learned = null;
-    try { learned = JSON.parse(localStorage.getItem('modModernCamps') || 'null'); }
-    catch (e) {}
-    const list = Array.isArray(learned)
-        ? learned.filter(n => M.isCampFile(n)) : [];
-    if (list.indexOf('camp_1.js') < 0) list.push('camp_1.js');  // 首次离线种子
-    const probe = (i, acc) => {
-        if (i > 99) { done(acc, true); return; }
+/* camps/ 发现: 纯顺延探测 —— camp_1.js 起逐个装载, 脚本执行后注册数
+ * 增长才算成功并继续 camp_(N+1).js; 404/加载失败/执行未注册即停止
+ * (404 为正常停止信号, 非错误)。无上限, http 与 file:// 同一策略 */
+function discover(done) {
+    const acc = [];
+    const finish = () => done(acc.length ? acc : null, true);
+    const probe = (i) => {
+        if (i > 999) { finish(); return; }   // 安全上限(足够大)
         const name = 'camp_' + i + '.js';
-        if (acc.indexOf(name) >= 0) { probe(i + 1, acc); return; }  // 清单已载: 跳过
         const before = M.campCount ? M.campCount() : 0;
         M._lastErr = null;
         script(BASE + name, () => {
-            if (!(M.campCount && M.campCount() > before))
+            if (M.campCount && M.campCount() > before) {
+                acc.push(name);
+                probe(i + 1);
+            } else {
                 console.warn('[现代战争] 跳过 camps/' + name + ': '
                     + (M._lastErr || '脚本执行后未调用 registerCamp(格式问题)'));
-            probe(i + 1, acc.indexOf(name) < 0 ? acc.concat(name) : acc);
+                finish();
+            }
         }, () => {
             console.log('[现代战争] camps/ 探测至 camp_' + (i - 1)
                 + ' 为止(404 停止信号, 非错误)');
-            done(acc, true);
+            finish();
         });
     };
-    M.loadCampFiles(list.slice(), () => probe(1, list.slice()));
-}
-function remember(list) {
-    try { localStorage.setItem('modModernCamps', JSON.stringify(list)); }
-    catch (e) {}
+    probe(1);
 }
 
-/* 自动发现 camps/ 目录(像模组装载一样自动枚举, 无硬编码清单):
- * 1) 部署 API /api/mod-files/mod_modern/camps(服务端 fs 枚举, 同 /api/mods)
- * 2) camps/ 目录列表解析 .js 链接
- * 3) file:// 学习清单兜底
- * 成功清单写回 localStorage 供离线复用; 过滤统一走 M.isCampFile */
-function discover(done) {
-    /* 协议守卫: file:// 下 fetch 一律被 CORS 拒绝(只会刷一屏红字),
-     * 直接走学习清单兜底, 不发任何请求 */
-    const http = typeof location !== 'undefined'
-        && (location.protocol === 'http:'
-            || location.protocol === 'https:');
-    if (!http || typeof fetch !== 'function'
-        || typeof document === 'undefined') {
-        fallbackDiscover(done); return;
-    }
-    const dirListing = () => {
-        fetch(BASE, { cache: 'no-store' }).then(r => r.text()).then(html => {
-            const set = [];
-            String(html).replace(/href\s*=\s*["']([^"']+\.js)["']/gi, (m, name) => {
-                const file = name.split('/').pop();
-                if (M.isCampFile(file) && set.indexOf(file) < 0) set.push(file);
-                return m;
-            });
-            if (set.length) { const l = set.sort(); remember(l); done(l); }
-            else fallbackLearned(done);
-        }).catch(() => fallbackLearned(done));
-    };
-    fetch('/api/mod-files/mod_modern/camps', { cache: 'no-store' }).then(r =>
-        r.ok ? r.json() : Promise.reject(0)).then(j => {
-        const list = (j && Array.isArray(j.files))
-            ? j.files.filter(n => M.isCampFile(n)) : null;
-        if (list && list.length) { remember(list); done(list); }
-        else dirListing();
-    }).catch(() => dirListing());
-}
-
-/* 装载链: load.js(引擎) → 自动发现阵营文件 → 逐个装载 → finalize 灌容器。
- * discover 回调第二参 preloaded=true 表示清单已装载(file:// 探测路径) */
+/* 装载链: load.js(引擎) → 自动发现阵营文件 → finalize 灌容器。
+ * discover 回调第二参 preloaded=true 表示阵营文件已随探测逐个装载 */
 script(BASE + 'load.js', () => {
     discover((names, preloaded) => {
         const fin = () => {
