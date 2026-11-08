@@ -27,11 +27,12 @@ function mk(tag, css, text) {
   if (text != null) el.textContent = text;
   return el;
 }
-function btn(txt, fn, css) {
+function btn(txt, fn, css, title) {
   const b = mk('button',
     'padding:6px 16px;border:none;border-radius:6px;cursor:pointer;'
     + 'font-size:14px;' + (css || 'background:#2c4a6e;color:#cfe6ff;'), txt);
   b.onclick = fn;
+  if (title) b.title = title;
   return b;
 }
 BG.status = function (msg) {
@@ -134,8 +135,18 @@ BG.setup = function (id) {
   BG.openPanel(inner => {
     inner.appendChild(mk('h1', 'color:#8fc7ff;font-size:22px;margin:0 0 16px;',
       d.name + ' · 对局设置'));
+    /* 座位/难度/棋规: 重开面板预填上次设置(BG._lastSetup) */
+    const last = (BG._lastSetup && BG._lastSetup[id]) || {};
     const seats = [];
-    for (let i = 0; i < d.max; i++) seats.push(i === 0 ? 'H' : 'AI');
+    for (let i = 0; i < d.max; i++)
+      seats.push((last.seats && last.seats[i]) || (i === 0 ? 'H' : 'AI'));
+    const diffsOf = (sz) => typeof d.diffs === 'function'
+      ? d.diffs(typeof sz === 'number' ? sz : (d.sizes && d.sizes[0]) || 9)
+      : (d.diffs || [['easy', '简单'], ['normal', '普通'], ['hard', '困难']]);
+    const seatDiffs = [];
+    for (let i = 0; i < d.max; i++)
+      seatDiffs.push((last.seatDiffs && last.seatDiffs[i])
+        || (diffsOf()[0] && diffsOf()[0][0]) || 'normal');
     const seatBox = mk('div', 'margin:14px 0;');
     const render = () => {
       seatBox.innerHTML = '';
@@ -143,7 +154,7 @@ BG.setup = function (id) {
         const row = mk('div', 'display:flex;align-items:center;gap:10px;'
           + 'margin-bottom:8px;');
         row.appendChild(mk('div', 'width:90px',
-          '座位' + (i + 1) + (i === 0 ? '(先手)' : '')));
+          '玩家' + (i + 1) + (i === 0 ? '(先手)' : '')));
         if (d.PC6) {                         // 跳棋: 列出该席颜色
           row.appendChild(mk('span', 'display:inline-block;width:14px;'
             + 'height:14px;border-radius:50%;background:' + d.PC6[i]
@@ -156,6 +167,17 @@ BG.setup = function (id) {
           seats[i] === 'H'
             ? 'background:#2c6e49;color:#fff;' : 'background:#6e2c2c;color:#fff;');
         row.appendChild(toggle);
+        if (seats[i] === 'AI') {             // 电脑座位右侧: 各自 AI 难度
+          const list = diffsOf();
+          const dv = list.find(x => x[0] === seatDiffs[i]) || list[0];
+          const db = btn('难度:' + dv[1], () => {
+            const k = list.findIndex(x => x[0] === seatDiffs[i]);
+            const nx = list[(k + 1) % list.length];
+            seatDiffs[i] = nx[0];
+            render();
+          }, 'background:#33415c;color:#ffd37a;', dv[2]);
+          row.appendChild(db);
+        }
         seatBox.appendChild(row);
       }
       if (n < d.max) seatBox.appendChild(mk('div', 'color:#7a8aa0;font-size:12px;',
@@ -175,8 +197,9 @@ BG.setup = function (id) {
       }, k === n ? 'background:#8fc7ff;color:#10141c;' : ''));
     }
     inner.appendChild(numRow);
-    /* 棋盘大小(可选, 对应参考实现 boardSize) */
-    let size = d.sizes ? d.sizes[d.sizes.length - 1] : null;
+    /* 棋盘大小(可选, 对应参考实现 boardSize); 重开预填上次选择 */
+    let size = (last.size && d.sizes && d.sizes.includes(last.size))
+      ? last.size : (d.sizes ? d.sizes[d.sizes.length - 1] : null);
     if (d.sizes) {
       const sizeRow = mk('div', 'display:flex;align-items:center;gap:8px;'
         + 'margin-bottom:10px;');
@@ -192,31 +215,16 @@ BG.setup = function (id) {
       renderSize();
       inner.appendChild(sizeRow);
     }
-    /* 难度(对应参考实现 difficulty): 档位由各棋自定义 */
-    const diffs = d.diffs || [['easy', '简单'], ['normal', '普通'],
-      ['hard', '困难']];
-    let diff = diffs.some(dv => dv[0] === BG.diff) ? BG.diff : diffs[0][0];
-    const diffRow = mk('div', 'display:flex;align-items:center;gap:8px;'
-      + 'margin-bottom:10px;');
-    diffRow.appendChild(mk('span', null, '难度:'));
-    const renderDiff = () => {
-      while (diffRow.childNodes.length > 1)
-        diffRow.removeChild(diffRow.lastChild);
-      for (const dv of diffs) {
-        diffRow.appendChild(btn(dv[1], () => { diff = dv[0]; renderDiff(); },
-          dv[0] === diff ? 'background:#8fc7ff;color:#10141c;' : ''));
-      }
-    };
-    renderDiff();
-    inner.appendChild(diffRow);
-    /* 棋规选项(可选, 各棋自定义: 先手禁手等) */
+    /* AI 难度不在此处显示 —— 电脑座位右侧各自设置(见 seatBox render) */
+    /* 棋规选项(可选, 各棋自定义: 先手禁手等); 重开预填上次勾选 */
     const ruleState = {};
     if (d.rules && d.rules.length) {
       const ruleBox = mk('div', 'display:flex;align-items:center;gap:8px;'
         + 'flex-wrap:wrap;margin-bottom:10px;');
       ruleBox.appendChild(mk('span', null, '棋规:'));
       d.rules.forEach(rl => {
-        ruleState[rl.key] = !!rl.def;
+        ruleState[rl.key] = (last.rules && last.rules[rl.key]) != null
+          ? !!last.rules[rl.key] : !!rl.def;   // 重开预填上次勾选
         const b = btn((ruleState[rl.key] ? '☑ ' : '☐ ') + rl.label, () => {
           ruleState[rl.key] = !ruleState[rl.key];
           b.textContent = (ruleState[rl.key] ? '☑ ' : '☐ ') + rl.label;
@@ -229,10 +237,21 @@ BG.setup = function (id) {
     inner.appendChild(seatBox);
     render();
     const foot = mk('div', 'display:flex;gap:10px;margin-top:16px;');
-    foot.appendChild(btn('开始对局',
-      () => { BG.diff = diff; BG.startGame(id, seats.slice(0, n),
-        { diff, size, rules: ruleState }); },
-      'background:#2c6e49;color:#fff;'));
+    foot.appendChild(btn('开始对局', () => {
+      /* 保存本局设置(重开预填) + 各座位难度随 opts 传入 */
+      BG._lastSetup = BG._lastSetup || {};
+      BG._lastSetup[id] = {
+        seats: seats.slice(0, n),
+        seatDiffs: seatDiffs.slice(0, n),
+        size: typeof size === 'number' ? size : undefined,
+        rules: Object.assign({}, ruleState),
+      };
+      BG.startGame(id, seats.slice(0, n), {
+        size: typeof size === 'number' ? size : undefined,
+        rules: Object.assign({}, ruleState),
+        seatDiffs: seatDiffs.slice(0, n),
+      });
+    }, 'background:#2c6e49;color:#fff;'));
     foot.appendChild(btn('返回', () => BG.lobby()));
     inner.appendChild(foot);
   });
@@ -242,12 +261,17 @@ BG.setup = function (id) {
 BG.startGame = function (id, seats, opts, seed) {
   const d = BG.games[id];
   opts = opts || {};
+  BG._seatDiffs = opts.seatDiffs || [];   // 每座位 AI 难度(玩家1 起)
   BG.openPanel(inner => {
     const bar = mk('div', 'display:flex;gap:10px;align-items:center;'
       + 'margin-bottom:10px;flex-wrap:wrap;');
     bar.appendChild(btn('◀ 返回', () => BG.setup(id)));
     bar.appendChild(btn('新局', () => BG.startGame(id, seats, opts)));
     bar.appendChild(btn('悔棋', () => BG.undo()));
+    if (d.passBtn) bar.appendChild(btn('停手', () => {   // 围棋: 虚着一手
+      if (BG.sess && !BG.sess.over && !BG._busy && !BG.replay)
+        BG.applyMove('pass', true);
+    }, 'background:#6e532c;color:#ffe9c9;'));
     bar.appendChild(btn('动画:' + (BG.animOn === false ? '关' : '开'),
       function () {
         BG.animOn = BG.animOn === false;
@@ -448,7 +472,14 @@ BG.afterMove = function (played) {
     const run = () => {
       if (!BG.sess || BG.sess.over) { BG._busy = false; return; }
       let mv = null;
-      try { mv = s.def.aiMove(s.state, s.cur + 1, BG.diff); }
+      const seatDiff = (BG._seatDiffs && BG._seatDiffs[s.cur]) || (() => {
+        try {
+          const dd = typeof s.def.diffs === 'function'
+            ? s.def.diffs(s.state.n || 9) : (s.def.diffs || []);
+          return dd[0] && dd[0][0];
+        } catch (e) { return 'normal'; }
+      })();
+      try { mv = s.def.aiMove(s.state, s.cur + 1, seatDiff); }
       catch (e) { mv = null; }
       BG._busy = false;
       if (!mv) { BG.status('AI 无子可走, 跳过'); s.cur = (s.cur + 1) % s.seats.length; BG.afterMove(false); return; }
@@ -1985,8 +2016,26 @@ BG.games.chess.aiMove = function (st, pl, diff) {
 
 /* ================= 围棋 (2 人 + AI, 9 路) ================= */
 BG.games.go = {
-  name: '围棋', icon: '⊙', min: 2, max: 2,
-  N: 9, KOMI: 6.5, sizes: [9, 13],
+  name: '围棋', icon: '⊙', min: 2, max: 2, passBtn: true,
+  N: 9, KOMI: 6.5, sizes: [9, 13, 19],
+  /* 难度×棋盘参数表: [fieldOfView 候选视野, timeBudgetMs 时限, maxSims
+   * 模拟上限] —— 档位名中文, "约n级"只进悬浮提示 */
+  DIFFT: {
+    easy:   { 9: [5, 800, 1200], 13: [5, 1500, 1500], 19: [5, 3000, 2000] },
+    medium: { 9: [10, 4500, 20000], 13: [14, 7000, 10000],
+      19: [20, 10000, 6000] },
+    hard:   { 9: [18, 7000, 40000], 13: [32, 11000, 20000],
+      19: [50, 15000, 12000] },
+    expert: { 9: [30, 7000, 40000], 13: [48, 11000, 20000],
+      19: [120, 15000, 12000] },
+    master: { 9: [0, 7000, 40000], 13: [0, 11000, 20000],
+      19: [0, 15000, 12000] },
+  },
+  diffs(size) {
+    return [['easy', '新手', '约23级'], ['medium', '入门', '约18级'],
+      ['hard', '进阶', '约13级'], ['expert', '中级', '约8级'],
+      ['master', '高手', '业余初段']];
+  },
   gridUnits(o) {
     const n = (o && o.size) || 9;
     return { w: n + 1.2, h: n + 1.6 };
@@ -2037,7 +2086,7 @@ BG.games.go = {
     const caps = [];
     for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const rr = r + d[0], cc = c + d[1];
-      if (rr < 0 || rr > 8 || cc < 0 || cc > 8) continue;
+      if (rr < 0 || rr >= N || cc < 0 || cc >= N) continue;   // 按盘长判界
       if (nb[rr][cc] !== 3 - pl) continue;
       const g = this.group(nb, rr, cc);
       if (!g.libs.length) for (const s of g.stones) {
@@ -2053,7 +2102,7 @@ BG.games.go = {
   },
   legalMoves(st, pl) {
     const out = [];
-    for (let r = 0; r < bd.length; r++) for (let c = 0; c < bd.length; c++) {
+    for (let r = 0; r < st.n; r++) for (let c = 0; c < st.n; c++) {
       if (this.tryPlace(st.bd, pl, r, c, st.ko)) out.push([r, c]);
     }
     return out;
@@ -2173,49 +2222,200 @@ BG.games.go = {
       n * cs + 34);
     ctx.fillText('双停(连续虚着)即终局数子', ox + 220, n * cs + 34);
   },
-  /* AI: 启发式(提子>救打吃>打吃>气/连接, 禁填眼), 对方虚着后无好点则虚着 */
-  aiMove(st, pl, diff) {
-    const G = BG.games.go, n = st.n;
-    const miss = diff === 'easy' && Math.random() < 0.55;   // 失误率
-    let best = null, bestS = -1e9;
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
-      const t = G.tryPlace(st.bd, pl, r, c, st.ko);
-      if (!t) continue;
-      let sc = t.caps.length * 120;
-      const f = pl === 1 ? -1 : 1;
-      let eyeish = true, diagOwn = 0, diagN = 0;
-      for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const rr = r + d[0], cc = c + d[1];
-        if (rr < 0 || rr > 8 || cc < 0 || cc > 8) { eyeish = false; continue; }
-        const q = st.bd[rr][cc];
-        if (q === pl) {
-          sc += 8;
-          const g0 = G.group(st.bd, rr, cc);
-          if (g0.libs.length === 1) {
-            const g1 = G.group(t.bd, rr, cc);
-            if (g1.libs.length > 1) sc += 80;   // 救打吃
-          }
-        } else if (q === 3 - pl) {
-          sc += 6;
-          const g1 = G.group(t.bd, rr, cc);
-          if (g1.libs.length === 1) sc += 30;   // 打吃
-        } else eyeish = false;
+  /* ---- AI(参考围棋引擎决策管线同逻辑, 自有命名) ----
+   * 合法点(避自眼) → 策略分+虚着分 → softmax 概率 → fieldOfView
+   * 随机视野限制(部分洗牌取前 fov 个) → 限制集内取最优;
+   * 策略分为确定性启发(参考引擎此处为神经网络 logits, 权重不可复制);
+   * 全程局面种子伪随机 —— 同局面必同应答 */
+  nbrsOf(idx, n) {
+    const c = idx % n, r = (idx / n) | 0, out = [];
+    if (c > 0) out.push(idx - 1);
+    if (c < n - 1) out.push(idx + 1);
+    if (r > 0) out.push(idx - n);
+    if (r < n - 1) out.push(idx + n);
+    return out;
+  },
+  libsOfFlat(bd, idx, n) {
+    const color = bd[idx], seenG = {}, seenL = {}, stack = [idx];
+    let libs = 0;
+    seenG[idx] = true;
+    while (stack.length) {
+      const cur = stack.pop();
+      for (const nb of this.nbrsOf(cur, n)) {
+        if (bd[nb] === 0) {
+          if (!seenL[nb]) { seenL[nb] = true; libs++; }
+        } else if (bd[nb] === color && !seenG[nb]) {
+          seenG[nb] = true; stack.push(nb);
+        }
       }
-      for (const d of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-        const rr = r + d[0], cc = c + d[1];
-        if (rr < 0 || rr > 8 || cc < 0 || cc > 8) continue;
-        diagN++;
-        if (st.bd[rr][cc] === pl) diagOwn++;
-      }
-      if (eyeish && diagOwn >= 3 && diagN >= 3) sc -= 200;   // 禁填自己眼
-      sc += (4 - Math.abs(r - 4) - Math.abs(c - 4)) * 1.5;
-      if (miss) sc = Math.random();              // 随手: 随机优先序
-      else sc += Math.random() * (diff === 'hard' ? 2 : 6);
-      if (sc > bestS) { bestS = sc; best = [r, c]; }
     }
-    if (!best) return 'pass';
-    if (st.passes >= 1 && bestS < 60) return 'pass';   // 无好点收束终局
-    return best;
+    return libs;
+  },
+  canPlaceFlat(bd, idx, toMove, koIdx, n) {
+    if (bd[idx] !== 0 || idx === koIdx) return false;
+    const foe = 3 - toMove;
+    let hasEmpty = false, capsFoe = false, joinsOwn = false;
+    for (const nb of this.nbrsOf(idx, n)) {
+      if (bd[nb] === 0) hasEmpty = true;
+      else if (bd[nb] === foe && this.libsOfFlat(bd, nb, n) === 1) capsFoe = true;
+      else if (bd[nb] === toMove && this.libsOfFlat(bd, nb, n) > 1) joinsOwn = true;
+    }
+    return hasEmpty || capsFoe || joinsOwn;
+  },
+  ownEyeFlat(bd, idx, toMove, n) {
+    for (const nb of this.nbrsOf(idx, n))
+      if (bd[nb] !== toMove) return false;
+    return true;
+  },
+  _seedOf(bd, pl, n) {
+    let h = 5381;
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++)
+      h = ((h << 5) + h + bd[r][c] * 7 + pl) | 0;
+    return h >>> 0;
+  },
+  _rand: 0,
+  _rnd() {
+    let t = this._rand += 0x6D2B79F5;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  },
+  _areaLead(bd, pl, n) {
+    let mine = 0, foe = 0;
+    const seen = {};
+    for (let i = 0; i < n * n; i++) {
+      const r = (i / n) | 0, c = i % n;
+      if (bd[r][c] === 1) mine++;
+      else if (bd[r][c] === 2) foe++;
+      else if (!seen[i]) {
+        const stack = [i], reg = [i];
+        seen[i] = true;
+        let touch = 0;
+        while (stack.length) {
+          const cur = stack.pop();
+          for (const nb of this.nbrsOf(cur, n)) {
+            const q = bd[(nb / n) | 0][nb % n];
+            if (q === 0) {
+              if (!seen[nb]) { seen[nb] = true; stack.push(nb); reg.push(nb); }
+            } else touch |= q;
+          }
+        }
+        if (touch === 1) mine += reg.length;
+        else if (touch === 2) foe += reg.length;
+      }
+    }
+    return (pl === 1 ? mine - foe : foe - mine) - this.KOMI;
+  },
+  _playout(bd0, cur, n) {
+    let bd = bd0, passes = 0, ko = null;
+    const cap = n * n * 2;
+    for (let mv = 0; mv < cap && passes < 2; mv++) {
+      let placed = null, tries = 0;
+      while (tries < 4 && passes === 0) {
+        const r = Math.floor(this._rnd() * n), c = Math.floor(this._rnd() * n);
+        const t = this.tryPlace(bd, cur, r, c, ko);
+        if (t) { placed = t; break; }
+        tries++;
+      }
+      if (!placed) { passes++; cur = 3 - cur; continue; }
+      bd = placed.bd; ko = placed.ko; passes = 0; cur = 3 - cur;
+    }
+    let b = 0, w = 0;
+    const seen = {};
+    for (let i = 0; i < n * n; i++) {
+      const r = (i / n) | 0, c = i % n;
+      if (bd[r][c] === 1) b++;
+      else if (bd[r][c] === 2) w++;
+      else if (!seen[i]) {
+        const stack = [i], reg = [i];
+        seen[i] = true;
+        let touch = 0;
+        while (stack.length) {
+          const curI = stack.pop();
+          for (const nb of this.nbrsOf(curI, n)) {
+            const q = bd[(nb / n) | 0][nb % n];
+            if (q === 0) {
+              if (!seen[nb]) { seen[nb] = true; stack.push(nb); reg.push(nb); }
+            } else touch |= q;
+          }
+        }
+        if (touch === 1) b += reg.length;
+        else if (touch === 2) w += reg.length;
+      }
+    }
+    return (b - w - this.KOMI) > 0 ? 1 : 2;
+  },
+  aiMove(st, pl, diff) {
+    const G = this, n = st.n;
+    const P = (this.DIFFT[diff] && this.DIFFT[diff][n]) || [0, 1000, 2000];
+    const fov = P[0], tMs = P[1], maxSims = P[2];
+    this._rand = this._seedOf(st.bd, pl, n);   // 局面种子 → 确定性
+    const bd = [];
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) bd.push(st.bd[r][c]);
+    const koIdx = st.ko ? st.ko[0] * n + st.ko[1] : -1;
+    const opp = 3 - pl;
+    const cand = [];
+    for (let idx = 0; idx < n * n; idx++) {
+      if (!G.canPlaceFlat(bd, idx, pl, koIdx, n)) continue;
+      if (G.ownEyeFlat(bd, idx, pl, n)) continue;
+      cand.push(idx);
+    }
+    if (st.passes >= 1 && G._areaLead(bd, pl, n) > 0) return 'pass';
+    if (!cand.length) return 'pass';
+    const logits = cand.map(idx => {
+      const r = (idx / n) | 0, c = idx % n;
+      const t = G.tryPlace(st.bd, pl, r, c, st.ko);
+      let lg = 0;
+      if (t) {
+        if (t.caps.length) lg += 40 + 20 * t.caps.length;
+        const g = G.group(t.bd, r, c);
+        if (g.libs.length === 1) lg -= 30;
+        else if (g.libs.length === 2) lg -= 6;
+        for (const d of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const rr = r + d[0], cc = c + d[1];
+          if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+          if (st.bd[rr][cc] === opp) {
+            const ge = G.group(st.bd, rr, cc);
+            if (ge.libs.length === 1) lg += 24;
+            else if (ge.libs.length === 2) lg += 8;
+          }
+        }
+      }
+      return lg;
+    });
+    const passLg = -8;
+    const all = logits.concat([passLg]);
+    const mx = Math.max.apply(null, all);
+    let sum = 0;
+    const soft = all.map(v => { const e = Math.exp(v - mx); sum += e; return e; });
+    let pool = cand.slice();
+    if (fov > 0 && fov < pool.length) {
+      for (let w = 0; w < fov; w++) {
+        const S = w + Math.floor(this._rnd() * (pool.length - w));
+        const x = pool[w]; pool[w] = pool[S]; pool[S] = x;
+      }
+      pool = pool.slice(0, fov);
+    }
+    const T0 = Date.now();
+    let sims = 0, bestIdx = null, bestW = -1;
+    for (const idx of pool) {
+      const r = (idx / n) | 0, c = idx % n;
+      const t0 = G.tryPlace(st.bd, pl, r, c, st.ko);
+      if (!t0) continue;
+      let w = 0, tot = 0;
+      while (tot < 6 && sims < maxSims && Date.now() - T0 < tMs) {
+        if (G._playout(t0.bd, opp, n) === pl) w++;
+        tot++; sims++;
+      }
+      if (!tot) continue;
+      const pr = soft[cand.indexOf(idx)] / sum;      // 先验微调(平分破缺)
+      let wr = w / tot + pr * 0.01;
+      if (t0.caps.length) wr += 0.5;                 // 能提必提(优先提子)
+      if (wr > bestW) { bestW = wr; bestIdx = idx; }
+      if (sims >= maxSims || Date.now() - T0 >= tMs) break;
+    }
+    if (bestIdx == null) return 'pass';
+    return [(bestIdx / n) | 0, bestIdx % n];
   }
 };
 
