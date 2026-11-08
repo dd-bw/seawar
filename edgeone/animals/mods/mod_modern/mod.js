@@ -99,8 +99,13 @@ function discover(done) {
 }
 
 /* 装载链: load.js(引擎) → 自动发现阵营文件 → finalize 灌容器。
- * discover 回调第二参 preloaded=true 表示阵营文件已随探测逐个装载 */
+ * ★ 装配守卫: 仅当本模组被真正应用(注册进 MODS_REG)才探测 camps/ ——
+ *   未装载时零请求(不读 camps/ 下任何文件, 更不执行阵营代码) */
 script(BASE + 'load.js', () => {
+    if (!(g.MODS_REG && g.MODS_REG['mod_modern'])) {
+        console.log('[现代战争] 未装载, 跳过 camps/ 探测(零请求)');
+        return;
+    }
     discover((names, preloaded) => {
         const fin = () => {
             try { M.finalize(); }

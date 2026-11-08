@@ -57,6 +57,8 @@ function loadModMeta(dirs, bases) {
     return Promise.all((dirs || []).map(dir => new Promise(res => {
         let i = 0;
         const tryOne = () => {
+            /* 只读 mod.json —— 未装载的模组不拉 mod.js、不执行任何代码;
+             * 缺 json 的模组在装载(用户应用)前不出现元数据 */
             if (i >= bs.length) return res(null);
             fetch(bs[i] + dir + '/mod.json' + V, { cache: 'no-store' })
                 .then(r => r.ok ? r.json() : Promise.reject(0))
@@ -73,6 +75,61 @@ function loadModMeta(dirs, bases) {
         };
         tryOne();
     }))).then(rs => rs.filter(Boolean).length);
+}
+
+/* 从 mod.js 源码只读提取元数据(不执行任何代码):
+ * 定位 registerMod(...) 对象字面量, 花括号配平截取整块,
+ * 再宽松解析 meta/requires/requiresAny —— 语法容错, 不 eval */
+function extractMetaFromSource(src) {
+    const s = stripJsonc(String(src || ''));
+    const i = s.indexOf('registerMod');
+    if (i < 0) return null;
+    const ob = s.indexOf('{', i);
+    if (ob < 0) return null;
+    let depth = 0, end = -1, str = null;
+    for (let k = ob; k < s.length; k++) {
+        const ch = s[k];
+        if (str) {
+            if (ch === '\\') k++;
+            else if (ch === str) str = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') { str = ch; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+            depth--;
+            if (!depth) { end = k; break; }
+        }
+    }
+    if (end < 0) return null;
+    const body = s.slice(ob, end + 1);
+    const grabArr = (key) => {
+        const m = body.match(new RegExp(key + '\\s*:\\s*(\\[[^\\]]*\\])'));
+        if (!m) return [];
+        try {
+            return JSON.parse(m[1].replace(/'/g, '"'));
+        } catch (e) { return []; }
+    };
+    let meta = {};
+    const mm = body.match(/meta\s*:\s*\{([\s\S]*?)\n\s{4}\}/);
+    if (mm) {
+        const inner = mm[1];
+        const g1 = (re) => { const x = inner.match(re); return x ? x[1] : undefined; };
+        meta = {
+            name: g1(/name\s*:\s*'([^']*)'/),
+            apiVersion: Number(g1(/apiVersion\s*:\s*(\d+)/)) || 1,
+            defaultOn: /defaultOn\s*:\s*true/.test(inner),
+        };
+        /* desc 可能是多段字符串拼接: 提取 desc: 与下一字段间全部引号串连接 */
+        const dm = inner.match(/desc\s*:\s*([\s\S]*?)(?=\n\s{4}[A-Za-z_$][\w$]*\s*:|\n\s{4}\})/);
+        if (dm) {
+            const parts = dm[1].match(/'([^']*)'/g) || [];
+            meta.desc = parts.map(x => x.slice(1, -1)).join('');
+        }
+        for (const k of Object.keys(meta))
+            if (meta[k] === undefined) delete meta[k];
+    }
+    return { meta, requires: grabArr('requires'), requiresAny: grabArr('requiresAny') };
 }
 
 /* ---------- JSONC ---------- */
@@ -831,6 +888,7 @@ const ModEngine = {
     registerMod, resolveOrder, applyMods, setPath, deepMerge,
     runChain, firstHit, managerUI, modsToast, loadModScripts, modBase,
     metaOf, metaName, requiresOf, requiresAnyOf, loadModMeta,
+    extractMetaFromSource,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = ModEngine;
 global.ModEngine = ModEngine;
