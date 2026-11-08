@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-62';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-68';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -128,8 +128,12 @@ async function _modsDiscover() {
    * 默认开关), 管理器展示与依赖解析够用; mod.js 全量延迟到装配时才拉。
    * file:// fetch 被 CORS 拒绝 → loadModMeta 返 0, 走旧路径全量装载。 */
   const metaN = await ModEngine.loadModMeta(dirs);
+  /* 装载范围: 有 mod.json 元数据 → 只装配"已启用集"(默认启用 ∪
+   * 用户保存启用), 其余模组零请求零执行; 完全无元数据(file://)
+   * 才退回旧路径全量装载脚本 */
   let loadDirs = dirs;
-  if (metaN > 0) {
+  const hasMeta = metaN > 0;
+  if (hasMeta) {
     // 预装脚本范围 = 默认启用 ∪ 用户已保存启用(seawarMods2)
     let en = null;
     try { en = JSON.parse(localStorage.getItem('seawarMods2') || 'null'); }
@@ -139,23 +143,21 @@ async function _modsDiscover() {
     });
     loadDirs = Array.isArray(en) ? en.filter(d => dirs.includes(d)) : defOn;
     if (!loadDirs.length) loadDirs = defOn;
+  } else {
+    // file:// 无法读 mod.json: 只装载已保存启用集(无存档则基础组合
+    // 标准海战+棋类合集) —— 其余模组不拉 mod.js、零请求零执行
+    let en = null;
+    try { en = JSON.parse(localStorage.getItem('seawarMods2') || 'null'); }
+    catch (e) {}
+    loadDirs = (Array.isArray(en) && en.length)
+      ? en.filter(d => dirs.includes(d))
+      : ['mode_default', 'board_games'].filter(d => dirs.includes(d));
   }
   const loaded = await ModEngine.loadModScripts(loadDirs);
   const okN = loaded.filter(Boolean).length;
   console.log('[mods] 自动发现: ' + dirs.length + ' 个模组(元数据 '
-    + (metaN > 0 ? 'mod.json×' + metaN : '随脚本') + '), 脚本已载 '
+    + (metaN > 0 ? 'mod.json×' + metaN : 'mod.js只读提取') + '), 脚本已载 '
     + okN + '/' + loadDirs.length);
-  /* 自愈: 按实际注册结果回写记忆清单 —— 删除/改名模组留下的失效
-   * 条目自动剔除, 不报错、不堆积 */
-  try {
-    const reg2 = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
-    const alive = dirs.filter(d => reg2[d] || (typeof ModEngine !== 'undefined'
-      && ModEngine.metaOf && ModEngine.metaOf(d)));
-    if (alive.length !== dirs.length) {
-      try { localStorage.setItem('seawarModsSeen', JSON.stringify(alive)); }
-      catch (e) {}
-    }
-  } catch (e) {}
   /* 自愈: 按实际注册结果回写记忆清单 —— 删除/改名模组留下的失效
    * 条目自动剔除, 不报错、不堆积 */
   try {
@@ -204,20 +206,6 @@ async function _modsBoot(forcedDirs) {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('seawarMods2') || 'null'); }
   catch (e) {}
-  if (Array.isArray(saved)) {
-    /* 自愈: 剔除已删除/改名的模组 id(注册表中不存在)并去重;
-     * 有变化回写 —— 不报错、不堆积 */
-    const fixed = [];
-    for (const id of saved)
-      if (typeof id === 'string' && reg[id] && !fixed.includes(id))
-        fixed.push(id);
-    if (fixed.length !== saved.length
-        || fixed.some((v, i) => v !== saved[i])) {
-      saved = fixed;
-      try { localStorage.setItem('seawarMods2', JSON.stringify(saved)); }
-      catch (e) {}
-    }
-  }
   if (Array.isArray(saved)) {
     /* 自愈: 剔除已删除/改名的模组 id(注册表中不存在)并去重;
      * 有变化回写 —— 不报错、不堆积 */
@@ -347,6 +335,7 @@ function _resetUIForMods(C) {
   /* 9. 模组界面残留清理(通用约定): 带 data-mod-ui 标记的元素移除,
    * 改名/占位符/页面标题还原 —— 伪装类模组卸载后不留痕迹 */
   for (const el of document.querySelectorAll('[data-mod-ui]')) el.remove();
+  document.body.style.paddingBottom = '';   // 模组加的页面底部留白一并还原
   for (const el of document.querySelectorAll('[data-orig-label]'))
     el.textContent = el.dataset.origLabel;
   for (const el of document.querySelectorAll('[data-orig-placeholder]'))
@@ -379,12 +368,27 @@ function _rebuildDock() {
   window.game._buildDock();
 }
 
-/* 管理器"应用": 不刷新页面, 热重建 Core 与游戏实例(对局中拒绝) */
+/* 管理器"应用": 不刷新页面, 热重建 Core 与游戏实例(对局中拒绝)
+ * 两阶段: ① 全部卸载 —— 还原 game 原型/物体表/界面到无模组正确基线
+ *         ② 按序加载 —— resolveOrder 后依序应用模组, 再整体复位 UI */
 async function _modsHotApply(order) {
   try {
     if (typeof window === 'undefined' || !window.Game) return ['页面未就绪'];
     if (window.game && window.game.phase !== 'menu')
       return ['请先退出对局/房间后再应用模组'];
+    /* 阶段一: 全部卸载, 覆写为正确状态 */
+    const backup = MODS._protoBackup || {};
+    for (const [p, orig] of Object.entries(backup))
+      ModEngine.setPath(Game.prototype, p, orig, null);
+    MODS._protoBackup = {};
+    window.Core = {};
+    if (window._OBJECTS_BASE && typeof OBJECTS !== 'undefined') {
+      OBJECTS.length = 0;                      // 恢复基线物体表
+      for (const o of window._OBJECTS_BASE)
+        OBJECTS.push(JSON.parse(JSON.stringify(o)));
+    }
+    _resetUIForMods(window.Core);              // data-mod-ui 清理 + 原生 UI 复位
+    /* 阶段二: 按顺序加载模组 */
     await _modsBoot(order);
     loadImgs(() => { window.game = new Game(); });   // 重载图片+重建实例
     return MODS.errors || [];

@@ -689,6 +689,56 @@ BG.removeBtn = function () {
 
 /* ================= 五子棋 (2 人) ================= */
 BG.games = {};
+/* ---- 局面重复(俩象棋共用): 哈希计数, 第 5 次相同局面禁着 ----
+ * 键 = 盘面+行棋方(+国象易位权/过路兵), djb2 → 36 进制串;
+ * 计数存 st.rep(随历史/悔棋序列化), apply 走后该局面 +1 */
+BG.posKey = function (st, pl) {
+  let s = pl + '|';
+  for (const row of st.bd)
+    for (const q of row) s += q ? q.p + q.t : '.';
+  if (st.ep) s += '|e' + st.ep[0] + ',' + st.ep[1];
+  if (st.cast) s += '|c' + (st.cast[1].K ? 1 : 0) + (st.cast[1].Q ? 1 : 0)
+    + (st.cast[2].K ? 1 : 0) + (st.cast[2].Q ? 1 : 0);
+  let h = 5381;
+  for (let i = 0; i < s.length; i++)
+    h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return 'h' + (h >>> 0).toString(36);
+};
+BG.repBump = function (st, pl) {
+  if (!st.rep) st.rep = {};
+  const k = BG.posKey(st, pl);
+  st.rep[k] = (st.rep[k] || 0) + 1;
+  return st.rep[k];
+};
+BG.repSimCount = function (st, pl, mv, applyFn) {
+  /* 试走(克隆完整状态, 剥离计数表)后, 该局面将出现的次数 */
+  const st2 = JSON.parse(JSON.stringify(st));
+  delete st2.rep;
+  applyFn(st2, pl, mv);
+  return (st.rep && st.rep[BG.posKey(st2, 3 - pl)] || 0) + 1;
+};
+BG.repViolation = function (st, pl, mv, applyFn) {
+  return BG.repSimCount(st, pl, mv, applyFn) >= 5;   // 第 5 次 → 禁着
+};
+/* 犯规气泡(棋盘上方浮字, 自动消失) */
+BG.bubble = function (text) {
+  const cv = BG.canvas;
+  if (!cv || typeof document === 'undefined') return;
+  const r = cv.getBoundingClientRect();
+  const el = document.createElement('div');
+  el.setAttribute('data-mod-ui', 'board_games');
+  el.style.cssText = 'position:fixed;z-index:1600;pointer-events:none;'
+    + 'left:' + Math.round(r.left + r.width / 2) + 'px;top:'
+    + Math.round(r.top + 8) + 'px;transform:translate(-50%,0);'
+    + 'background:rgba(20,26,36,.92);color:#ffd37a;font-size:14px;'
+    + 'padding:8px 14px;border-radius:16px;border:1px solid #8fc7ff;'
+    + 'transition:opacity .4s;white-space:nowrap;';
+  el.textContent = text;
+  document.body.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; }, 1400);
+  setTimeout(() => el.remove(), 1900);
+};
+
 BG.games.gomoku = {
   name: '五子棋', icon: '⚫', min: 2, max: 2,
   sizes: [9, 13, 15],
@@ -1081,6 +1131,7 @@ BG.games.xiangqi = {
         prev.n++;
       else st.rule.chase[pl] = tg ? { t: tg, n: 1 } : { t: null, n: 0 };
     }
+    BG.repBump(st, 3 - pl);              // 重复局面计数(键含行棋方)
     return res;
   },
   /* 将军信息: 被将军方的王 + 所有正在将军的子(描红边用) */
@@ -1111,10 +1162,12 @@ BG.games.xiangqi = {
           return { mv: [last[0], last[1], r, c] };
         }
       }
-      if (st.legalAll) {                 // 命中原始着但被犯规过滤 → 提示
+      if (st.legalAll) {                 // 命中原始着但被犯规过滤 → 气泡提示
         for (const m of st.legalAll) {
           if (m[2] === r && m[3] === c) {
-            BG.status('犯规禁着: 长将/长捉(已连续两步), 此着不可走');
+            BG.bubble(BG.repViolation(st, pl, m, this.apply.bind(this))
+              ? '重复局面犯规: 此着将造成第5次相同局面'
+              : '犯规禁着: 长将/长捉(已连续两步), 此着不可走');
             return null;
           }
         }
@@ -1127,9 +1180,10 @@ BG.games.xiangqi = {
       const all = this.legalMoves(st, pl)
         .filter(m => m[0] === r && m[1] === c);
       st.legalAll = all;
-      st.legal = all.filter(m => !this.ruleViolation(st, pl, m));
+      st.legal = all.filter(m => !this.ruleViolation(st, pl, m)
+        && !BG.repViolation(st, pl, m, this.apply.bind(this)));
       if (!st.legal.length && all.length)
-        BG.status('长将/长捉犯规: 该子所有着法均犯规, 请换子');
+        BG.bubble('犯规: 该子所有着法均属长将/长捉/重复局面, 请换子');
     } else { st.sel = null; st.legal = null; }
     return null;
   },
@@ -1294,7 +1348,8 @@ BG.games.xiangqi.aiMove = function (st, pl, diff) {
   const legal = G.legalMoves(st, pl);
   if (!legal.length) return null;
   {   // 长将/长捉犯规滤着(与玩家同源); 若全部犯规则放行, 避免无着可走
-    const ok = legal.filter(m => !G.ruleViolation(st, pl, m));
+    const ok = legal.filter(m => !G.ruleViolation(st, pl, m)
+      && !BG.repViolation(st, pl, m, G.apply.bind(G)));
     if (ok.length) legal.splice(0, legal.length, ...ok);
   }
   if (cfg.m > 0 && Math.random() < cfg.m)          // missRate: 随手一手
@@ -1586,6 +1641,7 @@ BG.games.chess = {
     } else if (this.inCheck(st, 3 - pl)) res.text = '将军!';
     st.checkInfo = this.inCheck(st, 3 - pl)
       ? this.checkInfo(st, 3 - pl) : null;
+    BG.repBump(st, 3 - pl);              // 重复局面计数(键含行棋方/易位权/过路兵)
     return res;
   },
   /* 将军信息: 被将军方的王 + 所有正在将军的子(描红边用) */
@@ -1616,12 +1672,26 @@ BG.games.chess = {
           return { mv: [last[0], last[1], r, c, m[4]] };
         }
       }
+      if (st.legalAll) {                 // 命中原始着但被犯规过滤 → 气泡提示
+        for (const m of st.legalAll) {
+          if (m[2] === r && m[3] === c) {
+            BG.bubble('重复局面犯规: 此着将造成第5次相同局面');
+            return null;
+          }
+        }
+      }
     }
     const q = st.bd[r] && st.bd[r][c];
     if (q && q.p === pl) {
       st.sel = [r, c];
       st.selLast = [r, c];
-      st.legal = this.legalMoves(st, pl).filter(m => m[0] === r && m[1] === c);
+      const all = this.legalMoves(st, pl)
+        .filter(m => m[0] === r && m[1] === c);
+      st.legalAll = all;
+      st.legal = all.filter(m =>
+        !BG.repViolation(st, pl, m, this.apply.bind(this)));
+      if (!st.legal.length && all.length)
+        BG.bubble('犯规: 该子所有着法都会造成第5次相同局面, 请换子');
     } else { st.sel = null; st.legal = null; }
     return null;
   },
@@ -1762,6 +1832,11 @@ BG.games.chess.aiMove = function (st, pl, diff) {
   const cfg = CFG[diff] || CFG.lv3;
   const legal = G.legalMoves(st, pl);
   if (!legal.length) return null;
+  {   // 重复局面滤着(第5次相同局面禁着); 全部犯规则放行避免无着
+    const ok = legal.filter(m =>
+      !BG.repViolation(st, pl, m, G.apply.bind(G)));
+    if (ok.length) legal.splice(0, legal.length, ...ok);
+  }
   if (cfg.m > 0 && Math.random() < cfg.m)          // missRate: 随手一手
     return legal[Math.floor(Math.random() * legal.length)];
   const bd = st.bd.map(row => row.slice());        // 克隆盘搜索
@@ -2043,6 +2118,19 @@ BG.games.go = {
     if (!this.tryPlace(s.state.bd, pl, r, c, s.state.ko)) return null;
     return [r, c];
   },
+  /* 星位按尺寸计算: 小盘(9)边距 2, 大盘(≥13)边距 3;
+   * 奇数盘加天元, ≥13 再加 4 个边星 —— 硬编码 [2,2] 组只对 9×9 正确 */
+  starPoints(n) {
+    const e = n >= 13 ? 3 : 2;
+    const m = (n - 1) / 2;
+    const pts = [[e, e], [e, n - 1 - e], [n - 1 - e, e], [n - 1 - e, n - 1 - e]];
+    if (n % 2 === 1) {                  // 奇数盘才有天元/边星(中点为整格)
+      pts.push([m, m]);                              // 天元
+      if (n >= 13)
+        pts.push([e, m], [n - 1 - e, m], [m, e], [m, n - 1 - e]);
+    }
+    return pts;
+  },
   draw(ctx, s) {
     const st = s.state, n = st.n;
     const cs = BG.cs, ox = 20, oy = 20;
@@ -2052,11 +2140,12 @@ BG.games.go = {
     for (let i = 0; i < n; i++) {
       ctx.beginPath();
       ctx.moveTo(ox + cs * i, oy); ctx.lineTo(ox + cs * i, oy + cs * (n - 1));
+      ctx.moveTo(ox, oy + cs * i); ctx.lineTo(ox, oy + cs * (n - 1));
       ctx.moveTo(ox, oy + cs * i); ctx.lineTo(ox + cs * (n - 1), oy + cs * i);
       ctx.stroke();
     }
     ctx.fillStyle = '#5a3a1a';
-    for (const [r, c] of [[2, 2], [2, 6], [6, 2], [6, 6], [4, 4]]) {
+    for (const [r, c] of this.starPoints(n)) {
       ctx.beginPath();
       ctx.arc(ox + cs * c, oy + cs * r, 3, 0, 7);
       ctx.fill();

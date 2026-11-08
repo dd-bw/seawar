@@ -172,6 +172,7 @@ function injectFactionUI(ov, gameInstance, onComplete) {
     ov.innerHTML = ''; ov.style.display = 'flex'; ov.style.zIndex = '850';
     const facDiv = document.createElement('div');
     facDiv.id = 'mw-faction';
+    facDiv.setAttribute('data-mod-ui', 'mod_modern');   // 卸载随标记清理
     facDiv.style.cssText = 'display:flex;flex-direction:column;align-items:center;';
     const btns = Object.keys(M._camps).map(id => {
         const c = M._camps[id];
@@ -214,6 +215,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
     const units = (M._camps[campId] && M._camps[campId].units) || [];
     const armoryDiv = document.createElement('div');
     armoryDiv.id = 'mw-armory';
+    armoryDiv.setAttribute('data-mod-ui', 'mod_modern');   // 卸载随标记清理
     armoryDiv.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;background:#1a1e1a;padding:30px;box-sizing:border-box;';
 
     armoryDiv.innerHTML = `
@@ -399,8 +401,11 @@ function createModernLobby() {
     if (oldLobby) oldLobby.style.display = 'none';
     let lobby = document.getElementById('modern-lobby');
     if (lobby) { lobby.style.display = 'flex'; return; }
+    /* 守卫: 模组未启用(热应用卸载后)不得重建 —— 防路由/定时器竞态复活 */
+    if (window.MODS_REG && !window.MODS_REG['mod_modern']) return;
     lobby = document.createElement('div');
     lobby.id = 'modern-lobby';
+    lobby.setAttribute('data-mod-ui', 'mod_modern');   // 卸载随标记清理
     lobby.style.cssText = 'position:fixed;inset:0;z-index:850;background:#1a1e1a;color:#d4d4d4;display:flex;flex-direction:column;align-items:center;justify-content:center;';
     lobby.innerHTML = `
         <div style="text-align:center;margin-bottom:50px;"><h1 style="color:#4CAF50;letter-spacing:4px;font-size:48px;margin:0;">现代战争</h1></div>
@@ -464,7 +469,7 @@ function updateAttackDock(gameInstance) {
     if (gameInstance.phase !== 'battle') { if (dock) dock.remove(); return; }
     const me = gameInstance._hsCur(); if (!me) return;
     if (!me._usedPatterns) me._usedPatterns = new Set();
-    if (!dock) { dock = document.createElement('div'); dock.id = 'attack-dock'; dock.style.cssText = 'position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:9000;display:flex;gap:20px;background:rgba(10,15,10,0.9);padding:15px 25px;border-radius:12px;border:2px solid #3498db;'; document.body.appendChild(dock); }
+    if (!dock) { dock = document.createElement('div'); dock.id = 'attack-dock'; dock.setAttribute('data-mod-ui', 'mod_modern'); dock.style.cssText = 'position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:9000;display:flex;gap:20px;background:rgba(10,15,10,0.9);padding:15px 25px;border-radius:12px;border:2px solid #3498db;'; document.body.appendChild(dock); }
     if (dock.dataset.cur !== me.uid) { me._usedCols = new Set(); dock.dataset.cur = me.uid; }
     dock.innerHTML = '';
     me.objs.forEach(obj => {
@@ -492,6 +497,7 @@ function startAttackDrag(e, gameInstance, me, obj, pat, patIdx) {
     if (me._usedCols && me._usedCols.has(obj.key)) return;
     e.preventDefault(); dragState = { gameInstance, me, obj, pat, patIdx, ghost: null, moved: false, x0: e.clientX, y0: e.clientY };
     const ghost = document.createElement('div');
+    ghost.setAttribute('data-mod-ui', 'mod_modern');
     ghost.style.cssText = `position:fixed;pointer-events:none;z-index:9999;display:grid;grid-template-columns:repeat(${pat.w}, ${g.CELL}px);grid-template-rows:repeat(${pat.h}, ${g.CELL}px);gap:1px;opacity:0.7;`;
     for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) ghost.innerHTML += `<div style="background:${pat.type === 'attack' ? 'rgba(255,50,50,0.5)' : 'rgba(50,150,255,0.5)'};border:1px solid #fff;"></div>`;
     document.body.appendChild(ghost); dragState.ghost = ghost;
