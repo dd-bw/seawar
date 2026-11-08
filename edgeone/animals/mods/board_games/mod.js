@@ -209,11 +209,29 @@ BG.setup = function (id) {
     };
     renderDiff();
     inner.appendChild(diffRow);
+    /* 棋规选项(可选, 各棋自定义: 先手禁手等) */
+    const ruleState = {};
+    if (d.rules && d.rules.length) {
+      const ruleBox = mk('div', 'display:flex;align-items:center;gap:8px;'
+        + 'flex-wrap:wrap;margin-bottom:10px;');
+      ruleBox.appendChild(mk('span', null, '棋规:'));
+      d.rules.forEach(rl => {
+        ruleState[rl.key] = !!rl.def;
+        const b = btn((ruleState[rl.key] ? '☑ ' : '☐ ') + rl.label, () => {
+          ruleState[rl.key] = !ruleState[rl.key];
+          b.textContent = (ruleState[rl.key] ? '☑ ' : '☐ ') + rl.label;
+        }, 'background:' + (ruleState[rl.key]
+          ? '#2c6e49;color:#fff;' : '#33415c;color:#cdd8e4;'));
+        ruleBox.appendChild(b);
+      });
+      inner.appendChild(ruleBox);
+    }
     inner.appendChild(seatBox);
     render();
     const foot = mk('div', 'display:flex;gap:10px;margin-top:16px;');
     foot.appendChild(btn('开始对局',
-      () => { BG.diff = diff; BG.startGame(id, seats.slice(0, n), { diff, size }); },
+      () => { BG.diff = diff; BG.startGame(id, seats.slice(0, n),
+        { diff, size, rules: ruleState }); },
       'background:#2c6e49;color:#fff;'));
     foot.appendChild(btn('返回', () => BG.lobby()));
     inner.appendChild(foot);
@@ -674,6 +692,10 @@ BG.games = {};
 BG.games.gomoku = {
   name: '五子棋', icon: '⚫', min: 2, max: 2,
   sizes: [9, 13, 15],
+  rules: [
+    { key: 'r33', label: '先手禁33(双三)', def: false },
+    { key: 'r44', label: '先手禁44(双四)', def: false },
+  ],
   gridUnits(o) {
     const n = (o && o.size) || 15;
     return { w: n + 1.2, h: n + 1.6 };
@@ -684,8 +706,9 @@ BG.games.gomoku = {
   },
   newGame(n, opts) {
     const nn = (opts && opts.size) || 15;
+    const rs = (opts && opts.rules) || {};
     return { bd: Array.from({ length: nn }, () => Array(nn).fill(0)),
-      n: nn, last: null };
+      n: nn, last: null, r33: !!rs.r33, r44: !!rs.r44 };
   },
   lineLen(bd, r, c, p) {
     let best = 0;
@@ -726,11 +749,62 @@ BG.games.gomoku = {
         ctx.stroke();
       } };                              // 无 from: 原位淡入缩放
   },
+  /* 先手禁手检测(仅玩家1/黑): 落子后统计 活三方向数 与 四方向数
+   * (四=存在含此点的 5 窗口恰 4 黑 1 空, 连四/嵌四都算)。
+   * 禁33: ≥2 个活三(双三); 禁44: ≥2 个四(双四); 连五永不禁 */
+  forbiddenAt(st, r, c) {
+    if (!st.r33 && !st.r44) return null;
+    const bd = st.bd, N = st.n;
+    if (bd[r][c]) return null;
+    const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    let d3 = 0, d4 = 0;
+    bd[r][c] = 1;
+    try {
+      if (this.lineLen(bd, r, c, 1) >= 5) return null;   // 连五: 不禁
+      for (const [dr, dc] of dirs) {
+        let run = 1, fr = r, fc = c, br = r, bc = c;
+        while (bd[fr - dr] && bd[fr - dr][fc - dc] === 1) {
+          fr -= dr; fc -= dc; run++;
+        }
+        while (bd[br + dr] && bd[br + dr][bc + dc] === 1) {
+          br += dr; bc += dc; run++;
+        }
+        const openA = !!(bd[fr - dr] && bd[fr - dr][fc - dc] === 0);
+        const openB = !!(bd[br + dr] && bd[br + dr][bc + dc] === 0);
+        if (run === 3 && openA && openB) d3++;           // 活三
+        let has4 = false;                                 // 四(连四/嵌四)
+        for (let k = 0; k < 5 && !has4; k++) {
+          const wr = r - dr * k, wc = c - dc * k;
+          let ones = 0, empty = 0, okWin = true;
+          for (let t = 0; t < 5; t++) {
+            const rr = wr + dr * t, cc = wc + dc * t;
+            const v = (rr >= 0 && rr < N && cc >= 0 && cc < N)
+              ? bd[rr][cc] : 9;
+            if (v === 1) ones++;
+            else if (v === 0) empty++;
+            else { okWin = false; break; }
+          }
+          if (okWin && ones === 4 && empty === 1) has4 = true;
+        }
+        if (has4) d4++;
+      }
+    } finally { bd[r][c] = 0; }
+    if (st.r44 && d4 >= 2) return '双四';
+    if (st.r33 && d3 >= 2) return '双三';
+    return null;
+  },
   click(s, pl, x, y) {
     const n = s.state.n;
     const c = Math.round((x - 20) / BG.cs), r = Math.round((y - 20) / BG.cs);
     if (r < 0 || r >= n || c < 0 || c >= n) return null;
     if (s.state.bd[r][c]) return null;
+    if (pl === 1 && (s.state.r33 || s.state.r44)) {
+      const f = this.forbiddenAt(s.state, r, c);
+      if (f) {                            // 先手禁手: 玩家禁点
+        BG.status('先手禁手(' + f + '): 此点不可落子');
+        return null;
+      }
+    }
     return [r, c];
   },
   draw(ctx, s) {
@@ -792,6 +866,8 @@ BG.games.gomoku = {
     const cands = [];
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
       if (st.bd[r][c]) continue;
+      if (pl === 1 && (st.r33 || st.r44)
+        && BG.games.gomoku.forbiddenAt(st, r, c)) continue;   // 先手禁手
       let near = false;
       for (let dr = -1; dr <= 1 && !near; dr++)
         for (let dc = -1; dc <= 1 && !near; dc++) {
@@ -932,6 +1008,38 @@ BG.games.xiangqi = {
     }
     return false;
   },
+  /* ---- 长将/长捉犯规(默认开, AI 与玩家同源) ----
+   * 长将: 连续两步将军后, 本方再走将军着 = 犯规禁着;
+   * 长捉: 连续两步捉同一敌子(移动子攻击其最大价值敌子)后,
+   *       再走攻击同一目标的着 = 犯规禁着;
+   * 将军步会重置本方捉计数(将军优先计将)。 */
+  chaseTarget(st, pl, mv) {
+    /* mv 走完后: 移动子(mv[2],mv[3])攻击的敌子中价值最高者的坐标 */
+    const q = st.bd[mv[2]][mv[3]];
+    if (!q) return null;
+    let best = null, bv = -1;
+    for (const m of this.genPiece(st, mv[2], mv[3])) {
+      const t = st.bd[m[0]][m[1]];
+      if (t && t.p !== pl && t.t !== 'K'
+        && this.VAL[t.t] > bv) { bv = this.VAL[t.t]; best = [m[0], m[1]]; }
+    }
+    return best;
+  },
+  ruleViolation(st, pl, m) {
+    if (!st.rule) return false;
+    const nb = st.bd.map(row => row.slice());
+    const q = nb[m[0]][m[1]];
+    if (!q) return false;
+    nb[m[2]][m[3]] = q;
+    nb[m[0]][m[1]] = null;
+    const nxt = { bd: nb };
+    if (this.inCheck(nxt, 3 - pl))
+      return st.rule.chk[pl] >= 2;      // 已两连将: 本步再将军=长将
+    const tg = this.chaseTarget(nxt, pl, m);
+    const ch = st.rule.chase[pl];
+    return !!(tg && ch && ch.n >= 2 && ch.t
+      && tg[0] === ch.t[0] && tg[1] === ch.t[1]);   // 已两连捉同目标=长捉
+  },
   legalMoves(st, pl) {
     const out = [];
     for (let r = 0; r < 10; r++) for (let c = 0; c < 9; c++) {
@@ -958,6 +1066,21 @@ BG.games.xiangqi = {
     else if (this.inCheck(st, 3 - pl)) res.text = '将军!';
     st.checkInfo = this.inCheck(st, 3 - pl)
       ? this.checkInfo(st, 3 - pl) : null;
+    /* 长将/长捉计数(走后更新): 将军累计; 捉=移动子攻击的最大价值敌子,
+     * 连续捉同一目标累计; 将军步重置捉计数(将军优先计将) */
+    if (!st.rule) st.rule = { chk: { 1: 0, 2: 0 },
+      chase: { 1: { t: null, n: 0 }, 2: { t: null, n: 0 } } };
+    if (this.inCheck(st, 3 - pl)) {
+      st.rule.chk[pl]++;
+      st.rule.chase[pl] = { t: null, n: 0 };
+    } else {
+      st.rule.chk[pl] = 0;
+      const tg = this.chaseTarget(st, pl, mv);
+      const prev = st.rule.chase[pl];
+      if (tg && prev.t && tg[0] === prev.t[0] && tg[1] === prev.t[1])
+        prev.n++;
+      else st.rule.chase[pl] = tg ? { t: tg, n: 1 } : { t: null, n: 0 };
+    }
     return res;
   },
   /* 将军信息: 被将军方的王 + 所有正在将军的子(描红边用) */
@@ -988,12 +1111,25 @@ BG.games.xiangqi = {
           return { mv: [last[0], last[1], r, c] };
         }
       }
+      if (st.legalAll) {                 // 命中原始着但被犯规过滤 → 提示
+        for (const m of st.legalAll) {
+          if (m[2] === r && m[3] === c) {
+            BG.status('犯规禁着: 长将/长捉(已连续两步), 此着不可走');
+            return null;
+          }
+        }
+      }
     }
     const q = st.bd[r] && st.bd[r][c];
     if (q && q.p === pl) {
       st.sel = [r, c];
       st.selLast = [r, c];
-      st.legal = this.legalMoves(st, pl).filter(m => m[0] === r && m[1] === c);
+      const all = this.legalMoves(st, pl)
+        .filter(m => m[0] === r && m[1] === c);
+      st.legalAll = all;
+      st.legal = all.filter(m => !this.ruleViolation(st, pl, m));
+      if (!st.legal.length && all.length)
+        BG.status('长将/长捉犯规: 该子所有着法均犯规, 请换子');
     } else { st.sel = null; st.legal = null; }
     return null;
   },
@@ -1157,6 +1293,10 @@ BG.games.xiangqi.aiMove = function (st, pl, diff) {
   const cfg = CFG[diff] || CFG.normal;
   const legal = G.legalMoves(st, pl);
   if (!legal.length) return null;
+  {   // 长将/长捉犯规滤着(与玩家同源); 若全部犯规则放行, 避免无着可走
+    const ok = legal.filter(m => !G.ruleViolation(st, pl, m));
+    if (ok.length) legal.splice(0, legal.length, ...ok);
+  }
   if (cfg.m > 0 && Math.random() < cfg.m)          // missRate: 随手一手
     return legal[Math.floor(Math.random() * legal.length)];
   const bd = st.bd.map(row => row.slice());        // 克隆盘搜索
