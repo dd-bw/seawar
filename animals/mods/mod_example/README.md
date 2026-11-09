@@ -62,6 +62,9 @@ window.MODS_DESC['mod_example'] = {
     desc: '描述文本',
   },
   requires: ['mode_default'], // 前置模组(未加载则"应用"报错; 排序在后自动调整)
+  // 前置语义: 项间为"或"; 字符串 = 必须有该模组;
+  // 数组 = 组内全部必须有("与")。例: ['abc', ['12', '33']]
+  //   = abc 或 (12 与 33 都有); ('abc') 与 'abc' 等价。
   config: {         // 覆盖 Core.config (深合并)
     boardSize: 10,         // 棋盘边长(默认 10)
     cell: 36,              // 每格像素(默认 36)

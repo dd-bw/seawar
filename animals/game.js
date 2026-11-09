@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-87';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-92';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -43,13 +43,13 @@ function _modsBarRender() {
     const im = new Image();
     im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
     im.onload = () => { if (im.naturalWidth) cell.appendChild(im); };
-    im.onerror = () => { cell.style.background = '#000'; };   // 加载失败: 纯黑
-    /* 图标以 desc.js 声明为准(meta.icon); 未声明 → 纯黑占位, 不请求 icon.png */
+    im.onerror = () => { cell.style.background = '#000'; };   // 无图标: 纯黑
+    /* 图标: desc.js 声明的 icon 优先; 未声明默认 icon.png(有文件就请求) */
     const bm = ModEngine.metaOf(dir);
     if (bm && bm.icon)
       im.src = ModEngine.modBase(dir) + dir + '/' + bm.icon;
     else
-      cell.style.background = '#000';
+      im.src = ModEngine.modBase(dir) + dir + '/icon.png';
     // 不预先 append: 加载失败(404/损坏)时不闪"损坏图片"标志,
     // onerror 把格子刷成纯黑占位; 加载成功才由 onload 放入
     bar.appendChild(cell);
@@ -3612,7 +3612,12 @@ if (typeof window !== 'undefined') {
     if (forced) console.log('[mods] 安全参数生效: 本次仅装载 '
       + forced.length + ' 个模组');
     await _modsBoot(forced);   // 模组装配(Core 补丁管线; 需补装时异步等待)
-    loadImgs(() => { window.game = new Game(); });
+    loadImgs(() => {
+      window.game = new Game();
+      /* 模组内容就绪: 移除启动遮罩, 放行界面(index.html 5s 兜底自移除) */
+      const _bm = document.getElementById('bootMask');
+      if (_bm) _bm.remove();
+    });
   });
 } else {
   module.exports = { genTerrain, canPlace, AObject, OBJECTS, transformCells,

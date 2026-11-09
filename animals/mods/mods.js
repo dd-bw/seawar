@@ -9,6 +9,7 @@ window.MODS_MANIFEST = {
     "mod_example",
     "mod_modern",
     "mode_default",
-    "skill_mod"
+    "skill_mod",
+    "safe_mod"
   ]
 };

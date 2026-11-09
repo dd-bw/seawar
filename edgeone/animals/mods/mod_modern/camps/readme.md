@@ -227,7 +227,7 @@ mod.js 的委托是 `H[hook].apply(this, [prev].concat(args))` —— 钩子的
 - `HOOK` 表 + `patches` 生成循环：全部 `game.XXX` 补丁统一生成为
   「引擎就绪则委托 ModModern.hooks，未就绪走原函数」的包装；
   另有 `game._crownFly` **整段替换**补丁（核心无此函数，奖杯演出移植）。
-- `registerMod` 数据：meta/requiresAny(['mode_default','mod_modern'] 二选一，
+- `registerMod` 数据：meta/requires([['mode_default','mod_modern']] 二选一，
   **可选模组** defaultOn:false)/config(棋盘 20、格 22)/objects/rules（活容器）/
   patches。
 
@@ -236,7 +236,7 @@ mod.js 的委托是 `H[hook].apply(this, [prev].concat(args))` —— 钩子的
 0. **不依赖 mode_default（标准动物海战）**：现代战争自带全部物体/层规则/
    重叠规则（finalize 灌活容器）；地形生成用核心内置 `_builtinGenTerrain`；
    **奖杯演出已移植**（endGame/crownFly），未装标准海战也照常播放；
-   苍蝇机制对本模组是**二选一前置**（requiresAny: 标准海战/现代战争任一）。
+   苍蝇机制对本模组是**二选一前置**（requires 项组: 标准海战/现代战争任一）。
 0b. **刷新即时生效**：mod.js/load.js/阵营文件全部带 `?v=Date.now()` 防缓存；
    finalize 末尾补触发大厅覆写 + 刷新大厅按钮 —— 改完文件刷新页面即生效。
 

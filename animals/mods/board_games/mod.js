@@ -727,7 +727,7 @@ BG.importRec = function () {
 };
 
 BG.injectBtn = function () {
-  if (document.getElementById('boardGamesBtn')) return;
+  if (document.getElementById('boardGamesBtn')) { BG.updateBtnVis(); return; }
   const b = mk('button', 'position:fixed;left:8px;top:120px;z-index:630;'
     + 'padding:8px 14px;border:1px solid #3a5570;border-radius:8px;'
     + 'background:#12253a;color:#8fc7ff;cursor:pointer;font-size:14px;', '♟ 棋类');
@@ -735,6 +735,15 @@ BG.injectBtn = function () {
   b.setAttribute('data-mod-ui', 'board_games');
   b.onclick = () => BG.lobby();
   document.body.appendChild(b);
+  BG.updateBtnVis();
+};
+/* 仅主界面显示: 对战部署/进行中隐藏, 返回主界面恢复 */
+BG.updateBtnVis = function () {
+  const b = document.getElementById('boardGamesBtn');
+  if (!b) return;
+  const inMenu = !window.game || !window.game.phase
+    || window.game.phase === 'menu';
+  b.style.display = inMenu ? '' : 'none';
 };
 BG.removeBtn = function () {
   const b = document.getElementById('boardGamesBtn');
@@ -2802,17 +2811,27 @@ g.ModEngine.registerMod('board_games', {
     },
     requires: [],
     patches: {
-        /* 进入界面: 挂棋类入口按钮(大厅类模组按钮常驻有效) */
+        /* 进入界面: 挂棋类入口按钮(仅主界面显示) */
         'game._bindUI': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
             try { BG.injectBtn(); } catch (e) { /* 装饰异常不影响游戏 */ }
             return r;
         } },
-        /* 退出对战: 重挂(界面重建后按钮仍在) */
-        'game._exitGame': { wrap: prev => function () {
+        /* 进入对战(部署/进行): 隐藏按钮 */
+        'game._enterDeploy': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
-            try { BG.removeBtn(); setTimeout(() => BG.injectBtn(), 60); }
-            catch (e) { /* ignore */ }
+            try { BG.updateBtnVis(); } catch (e) { /* ignore */ }
+            return r;
+        } },
+        'game.startAI': { wrap: prev => function () {
+            const r = prev.apply(this, arguments);
+            try { BG.updateBtnVis(); } catch (e) { /* ignore */ }
+            return r;
+        } },
+        /* 返回主界面: 恢复显示 */
+        'game._backToMenu': { wrap: prev => function () {
+            const r = prev.apply(this, arguments);
+            try { BG.injectBtn(); } catch (e) { /* ignore */ }
             return r;
         } },
     },
