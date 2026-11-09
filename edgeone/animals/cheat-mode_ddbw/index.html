@@ -75,9 +75,22 @@
     #boards { flex-direction: column; }
     #dockWrap { flex-wrap: wrap; }
   }
+
+  /* 启动遮罩: 模组发现/装配完成前盖住静态骨架(game.js 移除; 5s 兜底自移除) */
+  #bootMask { position: fixed; inset: 0; background: #eef3ee; z-index: 9999;
+              display: flex; align-items: center; justify-content: center;
+              color: #2a4d2e; font-size: 16px; }
 </style>
 </head>
 <body>
+<div id="bootMask">正在加载模组…</div>
+<script>
+  // 兜底: game.js 异常未移除时, 5 秒后强制放行界面
+  setTimeout(function () {
+    var m = document.getElementById('bootMask');
+    if (m) m.remove();
+  }, 5000);
+</script>
 <div id="app">
   <div id="topbar">
     <b>联机动物</b>
@@ -133,8 +146,8 @@
   </div>
 </div>
 
-<script src="../mod_engine.js?v=20261101cj"></script>
-<script src="net.js?v=20261101cj"></script>
-<script src="game.js?v=20261101cj"></script>
+<script src="../mod_engine.js?v=20261101co"></script>
+<script src="net.js?v=20261101co"></script>
+<script src="game.js?v=20261101co"></script>
 </body>
 </html>

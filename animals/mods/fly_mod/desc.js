@@ -7,8 +7,7 @@ window.MODS_DESC["fly_mod"] = {
     "defaultOn": false,
     "desc": "每方一只 1x1 苍蝇: 不可摆放物, 每回合随机游走, 被打中直接判整队阵亡。前置: 标准动物海战 / 现代战争 二选一。"
   },
-  "requires": [],
-  "requiresAny": [
+  "requires": [
     "mode_default",
     "mod_modern"
   ]

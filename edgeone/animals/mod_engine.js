@@ -25,17 +25,26 @@ function metaOf(id) {
     return (d && d.meta) || (global.MODS_META[id]
         && global.MODS_META[id].meta) || null;
 }
+/* 前置语义: requires 项间为"或"; 字符串项 = 必须有该模组;
+ * 数组项 = 组内全部必须有("与")。如 ["abc",["12","33"]]
+ * = abc 或 (12 与 33 都有); ("abc") 与 "abc" 等价 */
 function requiresOf(id) {
     const d = global.MODS_REG[id];
     return (d && d.requires)
         || (global.MODS_META[id] && global.MODS_META[id].requires) || [];
 }
-/* OR 前置(requiresAny): 数组内任一模组已启用即满足, 如
- * 苍蝇机制 = 标准动物海战 / 现代战争 二选一 */
-function requiresAnyOf(id) {
-    const d = global.MODS_REG[id];
-    return (d && d.requiresAny)
-        || (global.MODS_META[id] && global.MODS_META[id].requiresAny) || [];
+/* 前置是否满足: 任一项通过即可(空 requires = 无条件) */
+function requiresMet(id) {
+    const items = requiresOf(id);
+    if (!items.length) return true;
+    return items.some(item => Array.isArray(item)
+        ? item.every(r => global.MODS_REG && global.MODS_REG[r])
+        : !!(global.MODS_REG && global.MODS_REG[item]));
+}
+/* 前置项展示文本: 数组项渲染为 "a & b" */
+function requiresText(item) {
+    return Array.isArray(item)
+        ? item.map(metaName).join(' & ') : metaName(item);
 }
 function metaName(id) {
     const m = metaOf(id);
@@ -58,7 +67,7 @@ function loadScript(url) {
 function loadModMeta(dirs, bases) {
     const bs = bases || ['mods/', '/mods/', '../mods/', '/animals/mods/'];
     /* 元数据 = desc.js(script 标签, 与 mod.js 同获取模式, file:// 可用):
-     * 每个 desc.js 向 window.MODS_DESC[dir] 写入 {meta,requires,requiresAny} */
+     * 每个 desc.js 向 window.MODS_DESC[dir] 写入 {meta,requires} */
     if (typeof document === 'undefined')
         return Promise.resolve(0);
     const V = '?v=' + Date.now();
@@ -68,10 +77,13 @@ function loadModMeta(dirs, bases) {
             const ok = await loadScript(bs[i] + dir + '/desc.js' + V);
             if (ok && global.MODS_DESC[dir]) {
                 const info = global.MODS_DESC[dir];
+                /* requires 语义: 项间或; 字符串=必须有; 数组=组内全要。
+                 * 旧字段 requiresAny(数组内任一)迁移为单元素项组 */
+                const legacy = (info.requiresAny || [])
+                    .map(x => Array.isArray(x) ? x : [x]);
                 global.MODS_META[dir] = {
                     meta: info.meta || {},
-                    requires: info.requires || [],
-                    requiresAny: info.requiresAny || [],
+                    requires: (info.requires || []).concat(legacy),
                 };
                 /* 记录命中的基地址(图标/图片路径跟随, 子目录部署不写死) */
                 global.MODS_BASE = global.MODS_BASE || {};
@@ -92,7 +104,7 @@ function loadModMeta(dirs, bases) {
 
 /* 从 mod.js 源码只读提取元数据(不执行任何代码):
  * 定位 registerMod(...) 对象字面量, 花括号配平截取整块,
- * 再宽松解析 meta/requires/requiresAny —— 语法容错, 不 eval */
+ * 再宽松解析 meta/requires —— 语法容错, 不 eval */
 function extractMetaFromSource(src) {
     const s = stripJsonc(String(src || ''));
     const i = s.indexOf('registerMod');
@@ -142,7 +154,7 @@ function extractMetaFromSource(src) {
         for (const k of Object.keys(meta))
             if (meta[k] === undefined) delete meta[k];
     }
-    return { meta, requires: grabArr('requires'), requiresAny: grabArr('requiresAny') };
+    return { meta, requires: grabArr('requires') };
 }
 
 /* ---------- JSONC ---------- */
@@ -421,22 +433,23 @@ function resolveOrder(want, reg) {
         seen.add(id);
         const def = (reg && reg[id]) || global.MODS_META[id];
         if (!def) { errors.push('模组不存在: ' + id); return; }
-        for (const r of requiresOf(id)) {
-            if (!((reg && reg[r]) || global.MODS_META[r]))
-                errors.push(nameOf(id)
-                    + ' 要求前置模组 "' + r + '", 但该模组不存在');
-            else if (!inList.has(r)) errors.push(nameOf(id)
-                + ' 要求前置模组 "' + r + '", 但其未加载');
-            visit(r, chain.concat(id));
-        }
-        /* OR 前置: 数组内任一模组已启用即满足(苍蝇机制=标准/现代 二选一) */
-        const any = requiresAnyOf(id);
-        if (any.length) {
-            const enabled = any.filter(r => inList.has(r));
-            if (!enabled.length)
-                errors.push(nameOf(id) + ' 需要前置模组之一: '
-                    + any.map(nameOf).join(' / ') + '（当前均未启用）');
-            else for (const r of enabled) visit(r, chain.concat(id));
+        for (const item of requiresOf(id)) {
+            const members = Array.isArray(item) ? item : [item];
+            const have = members.filter(r =>
+                (reg && reg[r]) || global.MODS_META[r]);
+            if (!have.length) {
+                errors.push(nameOf(id) + ' 需要前置模组: '
+                    + members.map(nameOf).join(' & ')
+                    + '，但该模组不存在');
+                continue;
+            }
+            const loaded = have.filter(r => inList.has(r));
+            if (!loaded.length) {
+                errors.push(nameOf(id) + ' 需要前置模组: '
+                    + members.map(nameOf).join(' & ') + '，但其未加载');
+                continue;
+            }
+            for (const r of loaded) visit(r, chain.concat(id));
         }
     };
     for (const id of want || []) visit(id, []);
@@ -448,8 +461,8 @@ function resolveOrder(want, reg) {
             moved = false;
             for (let i = 0; i < order.length; i++) {
                 for (const r of requiresOf(order[i])
-                    .concat(requiresAnyOf(order[i])
-                        .filter(x => inList.has(x)))) {
+                    .flatMap(item => Array.isArray(item) ? item : [item])
+                    .filter(x => inList.has(x))) {
                     const j = order.indexOf(r);
                     if (j > i) {
                         const dep = order[i];
@@ -691,10 +704,10 @@ function managerUI(onApply) {
         const m = metaOf(id);
         if (m && m.icon)
             im.src = modBase(id) + id + '/' + m.icon;
+        else if (m)
+            im.src = modBase(id) + id + '/icon.png';   // 默认图标
         else {
-            /* desc.js 未声明 icon → 纯黑占位, 不请求 icon.png
-             * (图标文件以 desc.js 声明为准, 未声明就没有) */
-            d.style.background = '#000';
+            d.style.background = '#000';   // 无元数据(file://): 纯黑占位, 零请求
             return d;
         }
         // 不预先 append: 加载失败(404/损坏)时不会闪出"损坏图片"标志,
@@ -723,15 +736,11 @@ function managerUI(onApply) {
         info.style.cssText = 'flex:1;min-width:0;';
         const reqName = rid => metaName(rid);
         const reqs = requiresOf(id);
-        const any = requiresAnyOf(id);
         const req = reqs.length
             ? ' <span style="color:#c96;font-size:11px">[需前置: '
-                + reqs.map(reqName).join(', ') + ']</span>' : '';
-        const reqA = any.length
-            ? ' <span style="color:#c96;font-size:11px">[前置二选一: '
-                + any.map(reqName).join(' / ') + ']</span>' : '';
+                + reqs.map(requiresText).join(' / ') + ']</span>' : '';
         const m = metaOf(id) || {};
-        info.innerHTML = '<b>' + (m.name || id) + '</b>' + req + reqA
+        info.innerHTML = '<b>' + (m.name || id) + '</b>' + req
             + '<div style="font-size:12px;color:#9ab;white-space:normal">'
             + (m.desc || '') + '</div>';
         row.appendChild(info);
@@ -911,7 +920,7 @@ const ModEngine = {
     registerMod, resolveOrder, applyMods, setPath, deepMerge,
     runChain, firstHit, managerUI, modsToast, loadModScripts, modBase,
     loadScript,
-    metaOf, metaName, requiresOf, requiresAnyOf, loadModMeta,
+    metaOf, metaName, requiresOf, requiresMet, requiresText, loadModMeta,
     extractMetaFromSource,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = ModEngine;
