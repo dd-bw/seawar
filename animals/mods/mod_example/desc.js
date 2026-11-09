@@ -1,4 +1,6 @@
-{
+// 模组元数据(与 mod.js 内 meta 保持一致; script 装载, file:// 可用)
+window.MODS_DESC = window.MODS_DESC || {};
+window.MODS_DESC["mod_example"] = {
   "meta": {
     "name": "示例模组",
     "apiVersion": 2,
@@ -9,4 +11,4 @@
   "requires": [
     "mode_default"
   ]
-}
+};

@@ -1,0 +1,11 @@
+{
+  "meta": {
+    "name": "hhh",
+    "apiVersion": 2,
+    "icon": "icon.png",
+    "defaultOn": false,
+    "desc": "hhhhhh"
+  },
+  "requires": [
+  ]
+}

@@ -6,11 +6,12 @@
 #### 模组系统速览
 
 - 模组目录放 `animals/mods/<名>/`（部署树 `edgeone/animals/mods/` 同步），
-  含 `mod.js`（全部逻辑，自注册）与 `mod.json`（元数据小文件）；
-- **懒加载协议**：网页/http 部署下，未装载的模组只请求 `mod.json`
-  （名称/图标/前置/默认开关，几 KB）；管理器确认"应用"后才装载对应
-  `mod.js` 全量。file:// 双击场景 fetch 受 CORS 限制，直接装载 mod.js
-  获取元数据（行为同旧版）；
+  含 `mod.js`（全部逻辑，自注册）与 `desc.js`（元数据小文件，script 装载）；
+  全部目录名列在 `animals/mods/mods.js` 清单里（`MODS_MANIFEST.dirs`）；
+- **装载协议**：启动时用 `<script>` 标签拉 `mods/mods.js` 清单与各模组
+  `desc.js` 元数据（与 mod.js 同获取模式，file:// 双击同样可用）；
+  管理器确认"应用"后才装载对应 `mod.js` 全量；旧源 `/api/mods`、
+  `mods/list.json` 兜底其后；
 - 服务器 `/api/mods` 实时枚举模组目录、`/api/mod-files/<mod>/<sub>`
   枚举模组子目录里的 .js（如现代战争 camps 阵营文件）——上传新模组/
   新阵营重新部署即被识别，无需改任何代码；

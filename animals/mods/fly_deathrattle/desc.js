@@ -1,4 +1,6 @@
-{
+// 模组元数据(与 mod.js 内 meta 保持一致; script 装载, file:// 可用)
+window.MODS_DESC = window.MODS_DESC || {};
+window.MODS_DESC["fly_deathrattle"] = {
   "meta": {
     "name": "苍蝇亡语",
     "apiVersion": 2,
@@ -8,4 +10,4 @@
   "requires": [
     "fly_mod"
   ]
-}
+};
