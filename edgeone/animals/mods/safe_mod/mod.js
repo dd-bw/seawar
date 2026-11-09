@@ -1,47 +1,49 @@
-/* ===== 安全模组 — 紧急离场(v2) =====
+/* ===== 安全模组 — 紧急离场(v2, 重写) =====
  * 任何时刻同时按住键盘按键数量超过 5 个 → 立即关闭当前页面,
  * 并跳转到设置好的网页(默认新建标签页)。
- * 右上角设置按钮: 点击可配置跳转网址, 记录在浏览器 localStorage
- * (键 safeModUrl, 本模组专用键, 不影响其他模组的存储)。
- * 自注册: <script src="mods/safe_mod/mod.js"> —— 仅启用装配时执行,
- * 未启用零请求零副作用; UI 带 data-mod-ui 标记, 卸载统一清理。 */
+ * 齿轮设置按钮: 与棋类合集入口按钮同机制 —— 挂在 game._bindUI 补丁里
+ * 注入(主界面显示, 进对战隐藏), 点击弹出网址输入面板;
+ * 网址记录在浏览器 localStorage(键 safeModUrl, 本模组专用键)。
+ * 自注册: <script src="mods/safe_mod/mod.js"> —— 仅启用装配时执行;
+ * UI 带 data-mod-ui 标记, 卸载统一清理。 */
 (function (g) {
 'use strict';
 g.ModEngine.registerMod('safe_mod', {
     meta: {
         name: '安全模组',
         apiVersion: 2,
+        icon: 'icon.svg',   // 警告安全标志
         defaultOn: false,   // 可选模组: 需在管理器手动启用
         desc: '紧急离场: 同时按住键盘按键超过 5 个立即关闭当前页面并跳转到'
-            + '预设网页(默认新建标签页)。右上角设置按钮可配置跳转网址, '
+            + '预设网页(默认新建标签页)。右上角齿轮可配置跳转网址, '
             + '记录在浏览器 localStorage(键 safeModUrl)。',
     },
     patches: {
-        /* 设置按钮仅主界面显示: 进入对战隐藏, 返回主界面恢复 */
+        /* 齿轮按钮注入(主界面): 与棋类按钮同机制 */
         'game._bindUI': { wrap: prev => function () {
-            const r = prev.apply(this, arguments);
-            try { g.__safeModVis && g.__safeModVis(); } catch (e) {}
-            return r;
+            try { injectGear(); } catch (e) { /* 装饰异常不影响游戏 */ }
+            return prev.apply(this, arguments);
         } },
+        /* 进入对战: 隐藏; 返回主界面: 恢复 */
         'game._enterDeploy': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
-            try { g.__safeModVis && g.__safeModVis(); } catch (e) {}
+            try { vis(); } catch (e) {}
             return r;
         } },
         'game.startAI': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
-            try { g.__safeModVis && g.__safeModVis(); } catch (e) {}
+            try { vis(); } catch (e) {}
             return r;
         } },
         'game._backToMenu': { wrap: prev => function () {
             const r = prev.apply(this, arguments);
-            try { g.__safeModVis && g.__safeModVis(); } catch (e) {}
+            try { vis(); } catch (e) {}
             return r;
         } },
     },
 });
 
-if (typeof document === 'undefined') return;   // node 无头: 仅注册
+/* ==================== 运行时 ==================== */
 
 /* ---- 专用存储键(与其他模组隔离) ---- */
 const LS_KEY = 'safeModUrl';
@@ -57,7 +59,7 @@ const setUrl = v => {
 
 /* ---- 离场: 先尝试关页(脚本开的窗口可关), 再跳转预设网页 ---- */
 function panic() {
-    let url = getUrl();
+    const url = getUrl();
     try { g.close(); } catch (e) {}   // 关不掉就跳转
     setTimeout(() => {
         try { g.location.replace(url); }
@@ -74,26 +76,38 @@ function onKeyDown(e) {
 }
 function onKeyUp(e) { pressed.delete(e && e.key); }
 function onBlur() { pressed.clear(); }
-document.addEventListener('keydown', onKeyDown, true);
-document.addEventListener('keyup', onKeyUp, true);
-window.addEventListener('blur', onBlur);
+if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+}
 
-/* ---- 右上角设置按钮 + 面板(z-index 低于管理器, 不可遮挡) ---- */
-function buildUI() {
+/* ---- 齿轮按钮 + 设置面板(仅主界面显示; 与棋类按钮同款样式) ---- */
+function vis() {
+    const b = document.getElementById('safeModBtn');
+    if (!b) return;
+    const inMenu = !g.game || !g.game.phase || g.game.phase === 'menu';
+    b.style.display = inMenu ? '' : 'none';
+}
+
+function injectGear() {
     if (document.getElementById('safeModBtn')) { vis(); return; }
+    /* 按钮: 棋类同款样式, 位置右上角 */
     const btn = document.createElement('button');
     btn.id = 'safeModBtn';
     btn.setAttribute('data-mod-ui', 'safe_mod');   // 卸载统一清理
-    btn.textContent = '设置';
+    btn.textContent = '⚙';
     btn.title = '安全模组: 离场跳转网址设置';
-    /* 与棋类合集入口按钮同款样式(位置在右上角) */
     btn.style.cssText = 'position:fixed;top:120px;right:8px;z-index:630;'
-        + 'padding:8px 14px;border:1px solid #3a5570;border-radius:8px;'
-        + 'background:#12253a;color:#8fc7ff;cursor:pointer;font-size:14px;';
+        + 'width:38px;height:38px;line-height:1;font-size:20px;'
+        + 'display:flex;align-items:center;justify-content:center;'
+        + 'border:1px solid #3a5570;border-radius:8px;'
+        + 'background:#12253a;color:#8fc7ff;cursor:pointer;';
+    /* 面板 */
     const panel = document.createElement('div');
     panel.id = 'safeModPanel';
     panel.setAttribute('data-mod-ui', 'safe_mod');
-    panel.style.cssText = 'position:fixed;top:36px;right:8px;z-index:400;'
+    panel.style.cssText = 'position:fixed;top:164px;right:8px;z-index:630;'
         + 'display:none;background:rgba(10,20,35,.95);border:1px solid #678;'
         + 'border-radius:8px;padding:10px;width:300px;color:#cde;'
         + 'font-size:12px;line-height:1.7;';
@@ -107,6 +121,16 @@ function buildUI() {
         + 'border-radius:5px;border:1px solid #678;background:#1a2a3f;'
         + 'color:#cde;cursor:pointer;">保存</button> '
         + '<span id="safeModMsg" style="color:#7c7"></span>';
+    const save = () => {
+        const inp = panel.querySelector('#safeModUrlIn');
+        const v = (inp && inp.value || '').trim();
+        setUrl(v || DEFAULT_URL);
+        const msg = panel.querySelector('#safeModMsg');
+        if (msg) {
+            msg.textContent = '已保存';
+            setTimeout(() => { msg.textContent = ''; }, 1500);
+        }
+    };
     btn.onclick = () => {
         panel.style.display = panel.style.display === 'block'
             ? 'none' : 'block';
@@ -117,30 +141,19 @@ function buildUI() {
         }
     };
     panel.onclick = e => {
-        if (e && e.target && e.target.id === 'safeModSave') {
-            const inp = panel.querySelector('#safeModUrlIn');
-            const v = (inp && inp.value || '').trim();
-            setUrl(v || DEFAULT_URL);
-            const msg = panel.querySelector('#safeModMsg');
-            if (msg) {
-                msg.textContent = '已保存';
-                setTimeout(() => { msg.textContent = ''; }, 1500);
-            }
-        }
+        if (e && e.target && e.target.id === 'safeModSave') save();
     };
-    document.body.appendChild(btn);
+    panel.onkeydown = e => {
+        /* 输入框内回车 = 保存; 面板按键不落入游戏按键系统 */
+        if (e && e.key === 'Enter' && e.target
+            && e.target.id === 'safeModUrlIn') {
+            e.preventDefault();
+            save();
+        }
+        e.stopPropagation();
+    };
     document.body.appendChild(panel);
+    document.body.appendChild(btn);
     vis();
 }
-/* 仅主界面显示: 对战部署/进行中隐藏, 返回主界面恢复(patches 调用) */
-function vis() {
-    const b = document.getElementById('safeModBtn');
-    if (!b) return;
-    const inMenu = !g.game || !g.game.phase || g.game.phase === 'menu';
-    b.style.display = inMenu ? '' : 'none';
-}
-g.__safeModVis = vis;
-if (document.readyState === 'loading')
-    document.addEventListener('DOMContentLoaded', buildUI);
-else buildUI();
 })(typeof window !== 'undefined' ? window : global);
