@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-85';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-87';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -43,8 +43,13 @@ function _modsBarRender() {
     const im = new Image();
     im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
     im.onload = () => { if (im.naturalWidth) cell.appendChild(im); };
-    im.onerror = () => { cell.style.background = '#000'; };   // 无 icon.png: 纯黑
-    im.src = ModEngine.modBase(dir) + dir + '/icon.png';
+    im.onerror = () => { cell.style.background = '#000'; };   // 加载失败: 纯黑
+    /* 图标以 desc.js 声明为准(meta.icon); 未声明 → 纯黑占位, 不请求 icon.png */
+    const bm = ModEngine.metaOf(dir);
+    if (bm && bm.icon)
+      im.src = ModEngine.modBase(dir) + dir + '/' + bm.icon;
+    else
+      cell.style.background = '#000';
     // 不预先 append: 加载失败(404/损坏)时不闪"损坏图片"标志,
     // onerror 把格子刷成纯黑占位; 加载成功才由 onload 放入
     bar.appendChild(cell);
