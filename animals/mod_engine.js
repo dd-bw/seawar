@@ -67,11 +67,22 @@ function loadModMeta(dirs, bases) {
         for (let i = 0; i < bs.length; i++) {
             const ok = await loadScript(bs[i] + dir + '/desc.js' + V);
             if (ok && global.MODS_DESC[dir]) {
+                const info = global.MODS_DESC[dir];
                 global.MODS_META[dir] = {
-                    meta: global.MODS_DESC[dir].meta || {},
-                    requires: global.MODS_DESC[dir].requires || [],
-                    requiresAny: global.MODS_DESC[dir].requiresAny || [],
+                    meta: info.meta || {},
+                    requires: info.requires || [],
+                    requiresAny: info.requiresAny || [],
                 };
+                /* 记录命中的基地址(图标/图片路径跟随, 子目录部署不写死) */
+                global.MODS_BASE = global.MODS_BASE || {};
+                global.MODS_BASE[dir] = bs[i];
+                /* 图标预加载: desc.js 声明了 icon 的模组立即拉取并进浏览器
+                 * 缓存 —— 管理器/图标条首次渲染零延迟 */
+                const ic = info.meta && info.meta.icon;
+                if (ic) {
+                    const im = new Image();
+                    im.src = bs[i] + dir + '/' + ic;
+                }
                 return dir;
             }
         }
@@ -680,10 +691,10 @@ function managerUI(onApply) {
         const m = metaOf(id);
         if (m && m.icon)
             im.src = modBase(id) + id + '/' + m.icon;
-        else if (m)
-            im.src = modBase(id) + id + '/icon.png';
         else {
-            d.style.background = '#000';   // 无元数据(file://): 纯黑占位, 零请求
+            /* desc.js 未声明 icon → 纯黑占位, 不请求 icon.png
+             * (图标文件以 desc.js 声明为准, 未声明就没有) */
+            d.style.background = '#000';
             return d;
         }
         // 不预先 append: 加载失败(404/损坏)时不会闪出"损坏图片"标志,

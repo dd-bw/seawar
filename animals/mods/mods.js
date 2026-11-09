@@ -5,7 +5,6 @@ window.MODS_MANIFEST = {
     "board_games",
     "fly_deathrattle",
     "fly_mod",
-    "hhhh",
     "math_disguise",
     "mod_example",
     "mod_modern",
