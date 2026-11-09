@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- 安全模组图标: 警告三角 -->
+  <path d="M32 6 L60 54 L4 54 Z" fill="#f5a623" stroke="#7a4d00" stroke-width="3" stroke-linejoin="round"/>
+  <rect x="29" y="22" width="6" height="18" rx="2" fill="#4a2e00"/>
+  <circle cx="32" cy="46" r="3.6" fill="#4a2e00"/>
+</svg>

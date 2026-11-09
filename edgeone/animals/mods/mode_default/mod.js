@@ -4,6 +4,69 @@
  * 本文件即模组全部内容(物体+层规则), 修改后刷新页面生效, 离线可用。 */
 (function (g) {
 'use strict';
+/* ---- 大厅/对战的游戏内容(核心 index.html 只留框架, 由本模组填充) ----
+ * 元素 id 与核心绑定严格一致: inName/inRoom/btnJoin/btnLanJoin/btnAi/
+ * hsCount/btnHs/btnRand/roleDlg(btnPlayer/btnSpec)。幂等: 已建不重建。 */
+function buildLobbyUI() {
+    const d = typeof document !== 'undefined' ? document : null;
+    if (!d || d.getElementById('inName')) return;   // 已建
+    const lobby = d.getElementById('lobby');
+    if (!lobby) return;
+    const mk = (tag, attrs, text) => {
+        const el = d.createElement(tag);
+        for (const k in attrs) el.setAttribute(k, attrs[k]);
+        if (text != null) el.textContent = text;
+        return el;
+    };
+    const btnMods = d.getElementById('btnMods');
+    const ins = el => lobby.insertBefore(el, btnMods || null);
+    ins(mk('h3', {}, '加入房间'));
+    ins(mk('input', { id: 'inName', placeholder: '昵称', maxlength: '20' }));
+    ins(mk('input', { id: 'inRoom', placeholder: '房间号(相同才能联机)',
+        maxlength: '24' }));
+    const after = [];
+    after.push(mk('button', { id: 'btnJoin' }, '加入'));
+    after.push(mk('button', { id: 'btnLanJoin' }, '局域网加入'));
+    after.push(mk('button', { id: 'btnAi' }, '单机 AI'));
+    after.push(mk('input', { id: 'hsCount', type: 'number', min: '2',
+        max: '16', value: '2', style: 'width:56px',
+        title: '线下轮战人数(2-16)' }));
+    after.push(mk('button', { id: 'btnHs' }, '线下轮战'));
+    let anchor = btnMods;
+    for (const el of after) {
+        if (anchor) { anchor.insertAdjacentElement
+            ? anchor.insertAdjacentElement('afterend', el)
+            : lobby.insertBefore(el, anchor.nextSibling); }
+        else lobby.appendChild(el);
+        anchor = el;
+    }
+    /* 随机摆放按钮(部署区, dockWrap 之前) */
+    const shipbar = d.getElementById('shipbar');
+    if (shipbar && !d.getElementById('btnRand')) {
+        const br = mk('button', { id: 'btnRand' }, '随机摆放');
+        br.style.cssText = 'padding:8px 14px;font-size:14px;cursor:pointer;'
+            + 'background:#8a6d2f;border:0;border-radius:4px;color:#fff;'
+            + 'margin-bottom:8px';
+        shipbar.insertBefore(br, shipbar.firstChild);
+    }
+    /* 角色弹窗(参战/观战) */
+    if (!d.getElementById('roleDlg')) {
+        const dlg = mk('div', { id: 'roleDlg', 'class': 'hidden' });
+        const card = mk('div', { 'class': 'card' });
+        card.appendChild(mk('h3', {}, '请选择你的身份'));
+        const tip = mk('p', { style: 'font-size:12px;color:#667;margin:8px 0' });
+        tip.innerHTML = '参战：部署物体并参与混战<br>观战：只看别人打，不显示自己的地图';
+        card.appendChild(tip);
+        const bp = mk('button', { id: 'btnPlayer' }, '参战');
+        bp.style.background = '#2d7a3a';
+        const bs = mk('button', { id: 'btnSpec' }, '观战');
+        bs.style.background = '#2d5aa0';
+        card.appendChild(bp);
+        card.appendChild(bs);
+        dlg.appendChild(card);
+        d.body.appendChild(dlg);
+    }
+}
 g.ModEngine.registerMod('mode_default', {
     meta: {
         name: '标准动物海战',
@@ -85,6 +148,12 @@ g.ModEngine.registerMod('mode_default', {
     },
 
     patches: {
+        /* 大厅/对战游戏内容填充(在核心绑定前建好元素, 绑定按 id 命中) */
+        'game._bindUI': { wrap: prev => function () {
+            try { buildLobbyUI(); } catch (e) { /* 填充异常不影响游戏 */ }
+            return prev.apply(this, arguments);
+        } },
+
         /* ---- 胜利奖杯(本模组专属演出) ----
          * 🏆 在赢家名条上方淡入放大后呆住, 常驻直到退出对战
          * (_backToMenu 统一清理 .winTrophy)。挂在标准模组:

@@ -101,17 +101,10 @@
   <div><button id="exitBtn" class="hidden">退出对局</button>
     <button id="revealBtn" class="hidden">偷看AI部署(继续打)</button></div>
 
+  <!-- 大厅: 框架容器, 游戏内容(昵称/房间/加入按钮/轮战)由标准动物海战模组填充 -->
   <div id="lobby">
-    <h3>加入房间</h3>
-    <input id="inName" placeholder="昵称" maxlength="20">
-    <input id="inRoom" placeholder="房间号(相同才能联机)" maxlength="24">
     <button id="btnMods" style="background:#556">模组</button>
-    <button id="btnJoin">加入</button>
-    <button id="btnLanJoin">局域网加入</button>
-    <button id="btnAi">单机 AI</button>
-    <input id="hsCount" type="number" min="2" max="16" value="2" style="width:56px" title="线下轮战人数(2-16)">
-    <button id="btnHs">线下轮战</button>
-  </div>
+      </div>
 
   <div id="game" class="hidden">
     <div id="boards">
@@ -126,7 +119,6 @@
       </div>
     </div>
     <div id="shipbar" class="hidden">
-  <button id="btnRand" style="padding:8px 14px;font-size:14px;cursor:pointer;background:#8a6d2f;border:0;border-radius:4px;color:#fff;margin-bottom:8px">随机摆放</button>
       <div id="dockWrap">
         <div id="rotZone" title="拖到这里旋转">⟳</div>
         <div id="mirZone" title="拖到这里镜像">⇋</div>
@@ -136,18 +128,9 @@
   </div>
 </div>
 
-<div id="roleDlg" class="hidden">
-  <div class="card">
-    <h3>请选择你的身份</h3>
-    <p style="font-size:12px;color:#667;margin:8px 0">参战：部署物体并参与混战<br>
-       观战：只看别人打，不显示自己的地图</p>
-    <button style="background:#2d7a3a" id="btnPlayer">参战</button>
-    <button style="background:#2d5aa0" id="btnSpec">观战</button>
-  </div>
-</div>
 
-<script src="../mod_engine.js?v=20261101co"></script>
-<script src="net.js?v=20261101co"></script>
-<script src="game.js?v=20261101co"></script>
+<script src="../mod_engine.js?v=20261101cq"></script>
+<script src="net.js?v=20261101cq"></script>
+<script src="game.js?v=20261101cq"></script>
 </body>
 </html>
