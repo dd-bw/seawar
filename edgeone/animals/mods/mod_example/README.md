@@ -5,9 +5,10 @@
 (链式钩子 `hooks.update/onShot/evaluate` 为预留接口, 当前未接线, 文档中已单独说明。)
 
 > **关于本目录文件**：
-> - `mod.json` 是模组元数据(名称/图标/前置/默认开关)的独立小文件；
+> - `desc.js` 是模组元数据(名称/图标/前置/默认开关)的独立小文件(与 `mod.js`
+>   内 meta 保持一致)；
 > - `README.md` 和 `icon.png` 是**示例假配套**，仅为教学目录完整性——
->   真实模组**需要 `mod.js` + `mod.json`**（以及用到的 `img/` 图片）；
+>   真实模组**需要 `mod.js` + `desc.js`**（以及用到的 `img/` 图片）；
 > - 封面图片透明时管理器不加底色；无图时显示纯黑占位。
 
 ---
@@ -17,16 +18,17 @@
 | 文件 | 作用 | 必需 |
 |---|---|---|
 | `mod.js` | 模组全部内容（配置/物体/规则/补丁/钩子/观察，自注册到 `MODS_REG`，修改后刷新生效，离线可用） | 是 |
-| `mod.json` | 模组元数据（meta+requires，与 mod.js 内 meta 保持一致）：**模组未装载时管理器只读这个小文件**，确认应用后才装载 mod.js 全量 | 是 |
+| `desc.js` | 模组元数据（meta+requires，与 mod.js 内 meta 保持一致）：**script 标签装载(与 mod.js 同获取模式, file:// 可用)，未装载时管理器只读这个小文件**，确认应用后才装载 mod.js 全量 | 是 |
 | `img/` | 物体图片（尺寸不满足 shape 时用黑色补齐） | 按 objects 引用 |
 | `icon.png` | 模组图标（管理器封面与左上角图标条；无图用纯黑代替） | 否 |
 
 ---
 
-## mod.json 元数据（懒加载协议）
+## desc.js 元数据（script 装载协议）
 
-```json
-{
+```js
+window.MODS_DESC = window.MODS_DESC || {};
+window.MODS_DESC['mod_example'] = {
   "meta": {
     "name": "示例模组",
     "apiVersion": 2,
@@ -35,16 +37,16 @@
     "desc": "描述文本"
   },
   "requires": ["mode_default"]
-}
+};
 ```
 
-- 发现阶段(http 部署)只 fetch 各模组的 `mod.json`（几 KB），管理器列表、
-  图标、前置提示、defaultOn 初始勾选全部由它提供；
+- 发现阶段用 `<script>` 标签拉取各模组的 `desc.js`（几 KB，与 mod.js 同获取
+  模式，file:// 双击也可用），管理器列表、图标、前置提示、defaultOn 初始
+  勾选全部由它提供；
 - 用户在管理器点"应用"后，装配管线才对**启用清单**里的模组装载 `mod.js`
   全量（`_modsBoot` 自动补装；未启用的模组始终只持元数据）；
-- `mod.js` 内仍保留 meta 自注册（file:// 双击场景 fetch 被 CORS 拒绝，
-  走旧路径直接装 mod.js 获取元数据）——两处 meta 请保持一致；
-- 改动 meta 时两处都要改：`mod.json`（未装载时展示）+ `mod.js`（装载后展示）。
+- `mod.js` 内仍保留 meta 自注册——两处 meta 请保持一致；
+- 改动 meta 时两处都要改：`desc.js`（未装载时展示）+ `mod.js`（装载后展示）。
 
 ---
 
@@ -197,9 +199,10 @@
 
 ## 加载与离线
 
-- 页面启动时 `_modsDiscover()` 依次尝试服务器动态枚举：本地 `/mods/list.json`、
-  EdgeOne 部署版 `/api/mods`（实时扫描 mods/ 子目录，**上传新模组文件夹重新部署即识别**）；
-  全部不可达（file:// 双击）时回退 game.js 内置清单 `_MODS_BUILTIN`（离线可用，新增模组目录需同步该常量）。
+- 页面启动时 `_modsDiscover()` 用 `<script>` 标签拉取 `mods/mods.js`
+  （全部模组文件夹名称清单，file:// 双击同样可用），旧源 `/api/mods`、
+  `mods/list.json` 兜底；随后逐目录拉 `desc.js` 取元数据；
+  清单不可达时回退记忆清单（`seawarModsSeen`，上次 HTTP 学到的真实模组集）。
 - 启用选择存 `localStorage`(`seawarMods2`)，房间内以主机/服务器的模组哈希为准同步。
 
 ---
@@ -216,4 +219,5 @@
 
 - 本目录为**公共领域/零条款 BSD**示例代码，可直接复制改写制作新模组。
 - 修改 `mod.js` 后刷新页面即可生效(无需重启服务器)。
-- 新模组只需在 `mods/` 下建文件夹，放入 `mod.js` + `img/` + 可选 `icon.png`，无需改任何游戏代码。
+- 新模组只需在 `mods/` 下建文件夹，放入 `mod.js` + `desc.js` + `img/` +
+  可选 `icon.png`，并在 `mods/mods.js` 的清单里加一行目录名，无需改任何游戏代码。

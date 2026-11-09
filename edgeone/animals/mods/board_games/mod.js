@@ -167,16 +167,17 @@ BG.setup = function (id) {
           seats[i] === 'H'
             ? 'background:#2c6e49;color:#fff;' : 'background:#6e2c2c;color:#fff;');
         row.appendChild(toggle);
-        if (seats[i] === 'AI') {             // 电脑座位右侧: 各自 AI 难度
-          const list = diffsOf();
-          const dv = list.find(x => x[0] === seatDiffs[i]) || list[0];
-          const db = btn('难度:' + dv[1], () => {
-            const k = list.findIndex(x => x[0] === seatDiffs[i]);
-            const nx = list[(k + 1) % list.length];
-            seatDiffs[i] = nx[0];
-            render();
-          }, 'background:#33415c;color:#ffd37a;', dv[2]);
-          row.appendChild(db);
+        if (seats[i] === 'AI') {             // 电脑座位右侧: 难度一溜按钮
+          const list = diffsOf(size);
+          for (const dv of list) {
+            const sel = dv[0] === seatDiffs[i];
+            const db = btn(dv[1], () => {
+              seatDiffs[i] = dv[0];
+              render();
+            }, sel ? 'background:#8fc7ff;color:#10141c;'
+              : 'background:#33415c;color:#cdd8e4;', dv[2]);
+            row.appendChild(db);
+          }
         }
         seatBox.appendChild(row);
       }
@@ -225,11 +226,19 @@ BG.setup = function (id) {
       d.rules.forEach(rl => {
         ruleState[rl.key] = (last.rules && last.rules[rl.key]) != null
           ? !!last.rules[rl.key] : !!rl.def;   // 重开预填上次勾选
+        const paint = () => {                  // 颜色与打勾状态同步
+          b.style.cssText = 'padding:6px 16px;border:none;border-radius:6px;'
+            + 'cursor:pointer;font-size:14px;background:'
+            + (ruleState[rl.key]
+              ? '#2c6e49;color:#fff;' : '#33415c;color:#cdd8e4;');
+        };
         const b = btn((ruleState[rl.key] ? '☑ ' : '☐ ') + rl.label, () => {
           ruleState[rl.key] = !ruleState[rl.key];
           b.textContent = (ruleState[rl.key] ? '☑ ' : '☐ ') + rl.label;
+          paint();
         }, 'background:' + (ruleState[rl.key]
           ? '#2c6e49;color:#fff;' : '#33415c;color:#cdd8e4;'));
+        paint();
         ruleBox.appendChild(b);
       });
       inner.appendChild(ruleBox);
@@ -347,6 +356,14 @@ BG.applyMove = function (mv, byHuman) {
   const s = BG.sess;
   s.history.push({ state: JSON.stringify(s.state), cur: s.cur, over: s.over });
   const mover = s.cur + 1;
+  /* 重复局面禁着(repEnabled: 围棋/跳棋; 象棋/国象各自内部处理):
+   * 同形第 5 次 → 玩家侧拒绝并冒泡提示, AI 侧已在选点时滤除 */
+  if (s.def.repEnabled && mv !== 'pass' && !(mv && mv.pass)
+    && !s._replay && !s.over
+    && BG.repViolation(s.state, mover, mv, s.def.apply.bind(s.def))) {
+    BG.bubble('重复局面: 同形第 5 次禁着');
+    return;
+  }
   const sink = s.branch || s.rec;          // 分支优先, 否则主录制
   if (sink) sink.moves.push({ p: mover, mv: JSON.parse(JSON.stringify(mv)) });
   /* 状态变化延后到动画播完: 动画期间盘面仍是走子前,
@@ -355,6 +372,7 @@ BG.applyMove = function (mv, byHuman) {
     const res = s.def.apply(s.state, mover, mv) || {};
     s.cur = (res.next != null) ? res.next
       : (s.cur + 1) % s.seats.length;
+    if (s.def.repEnabled) BG.repBump(s.state, s.cur + 1);   // 同形计数
     if (res.over) { s.over = res; }
     BG._busy = false;
     BG.redraw();
@@ -454,10 +472,15 @@ BG.afterMove = function (played) {
   if (!s) return;
   if (s.over) {
     const t = s.over.text || '对局结束';
-    let col = '#ffd37a';
+    let col = '';
     const mw = /玩家(\d+)/.exec(t);
-    if (mw && s.seats[+mw[1] - 1]) col = s.seats[+mw[1] - 1].color;
-    else if (/平/.test(t)) col = '#9aa7b5';
+    const wpl = mw ? +mw[1]
+      : (/黑胜/.test(t) ? 1 : /白胜/.test(t) ? 2
+        : /红胜/.test(t) ? 1 : 0);
+    if (wpl && s.def && s.def.winColor) col = s.def.winColor(wpl);
+    else if (mw && s.seats[wpl - 1] && s.seats[wpl - 1].color)
+      col = s.seats[wpl - 1].color;
+    if (!col) col = /平|和棋|和局/.test(t) ? '#9aa7b5' : '#ffd37a';
     BG.statusHTML('对局结束 · ' + t, col);
     if (s.over.over) BG.trophy();          // 胜利: 奖杯动画
     return;
@@ -725,8 +748,16 @@ BG.games = {};
  * 计数存 st.rep(随历史/悔棋序列化), apply 走后该局面 +1 */
 BG.posKey = function (st, pl) {
   let s = pl + '|';
-  for (const row of st.bd)
-    for (const q of row) s += q ? q.p + q.t : '.';
+  if (st.pieces) {                       // 跳棋: 席位子集(无盘面矩阵)
+    for (const k of Object.keys(st.pieces).sort())
+      s += k + ':' + st.pieces[k].map(p => p.join(',')).sort().join(';')
+        + '|';
+  } else if (st.bd) {
+    for (const row of st.bd)
+      for (const q of row)
+        s += q == null ? '.' : typeof q === 'object' ? q.p + q.t
+          : (q === 0 ? '.' : q);         // 棋子对象 / 数值盘(围棋)
+  }
   if (st.ep) s += '|e' + st.ep[0] + ',' + st.ep[1];
   if (st.cast) s += '|c' + (st.cast[1].K ? 1 : 0) + (st.cast[1].Q ? 1 : 0)
     + (st.cast[2].K ? 1 : 0) + (st.cast[2].Q ? 1 : 0);
@@ -772,6 +803,7 @@ BG.bubble = function (text) {
 
 BG.games.gomoku = {
   name: '五子棋', icon: '⚫', min: 2, max: 2,
+  winColor(pl) { return pl === 1 ? '#c9d4dc' : '#ffffff'; },
   sizes: [9, 13, 15],
   rules: [
     { key: 'r33', label: '先手禁33(双三)', def: false },
@@ -820,7 +852,7 @@ BG.games.gomoku = {
   pxAt(st, mv, pl) {
     const cs = BG.cs, x = 20 + mv[1] * cs, y = 20 + mv[0] * cs;
     const p = pl || 1;
-    return { to: [x, y],
+    return { to: [x, y], dur: 100,   // 落子动画 0.1 秒
       draw: (ctx, dx, dy) => {
         ctx.beginPath();
         ctx.arc(dx, dy, cs * 0.42, 0, 7);
@@ -944,6 +976,10 @@ BG.games.gomoku = {
   },
   aiMove(st, pl, diff) {
     const opp = 3 - pl, n = st.n;
+    /* 空盘先手: 落天元(不进评分排序, 避免平分取到左上角) */
+    let any = false;
+    for (const row of st.bd) for (const v of row) if (v) { any = true; break; }
+    if (!any) return [Math.floor(n / 2), Math.floor(n / 2)];
     const cands = [];
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
       if (st.bd[r][c]) continue;
@@ -956,7 +992,7 @@ BG.games.gomoku = {
           if (rr >= 0 && rr < n && cc >= 0 && cc < n && st.bd[rr][cc])
             near = true;
         }
-      if (!near && st.history_len > 0) continue;
+      if (!near) continue;                        // 只在接触区行棋
       const atk = BG.games.gomoku.scorePoint(st.bd, r, c, pl);
       const def = BG.games.gomoku.scorePoint(st.bd, r, c, opp);
       cands.push({ mv: [r, c], sc: atk * 1.1 + def });
@@ -974,6 +1010,7 @@ BG.games.gomoku = {
 /* ================= 中国象棋 (2 人 + AI) ================= */
 BG.games.xiangqi = {
   name: '中国象棋', icon: '炮', min: 2, max: 2,
+  winColor(pl) { return pl === 1 ? '#ff7a6b' : '#c9d4dc'; },
   diffs: [['newbie', '新手'], ['easy', '简单'], ['normal', '中等'],
     ['hard', '困难']],
   gridUnits() { return { w: 9 + 1.7, h: 10 + 2 }; },
@@ -1509,6 +1546,7 @@ BG.games.xiangqi.aiMove = function (st, pl, diff) {
 /* ================= 国际象棋 (2 人 + AI) ================= */
 BG.games.chess = {
   name: '国际象棋', icon: 'K', min: 2, max: 2,
+  winColor(pl) { return pl === 1 ? '#ffffff' : '#c9d4dc'; },
   diffs: [['lv1', '1级'], ['lv2', '2级'], ['lv3', '3级'], ['lv4', '4级'],
     ['lv5', '5级']],
   gridUnits() { return { w: 8 + 1.7, h: 8 + 1.7 }; },
@@ -2016,7 +2054,8 @@ BG.games.chess.aiMove = function (st, pl, diff) {
 
 /* ================= 围棋 (2 人 + AI, 9 路) ================= */
 BG.games.go = {
-  name: '围棋', icon: '⊙', min: 2, max: 2, passBtn: true,
+  name: '围棋', icon: '⊙', min: 2, max: 2, passBtn: true, repEnabled: true,
+  winColor(pl) { return pl === 1 ? '#c9d4dc' : '#ffffff'; },
   N: 9, KOMI: 6.5, sizes: [9, 13, 19],
   /* 难度×棋盘参数表: [fieldOfView 候选视野, timeBudgetMs 时限, maxSims
    * 模拟上限] —— 档位名中文, "约n级"只进悬浮提示 */
@@ -2314,7 +2353,10 @@ BG.games.go = {
       while (tries < 4 && passes === 0) {
         const r = Math.floor(this._rnd() * n), c = Math.floor(this._rnd() * n);
         const t = this.tryPlace(bd, cur, r, c, ko);
-        if (t) { placed = t; break; }
+        if (t) {
+          if (t.caps.length) { placed = t; break; }   // 采样内优先提子
+          if (!placed) placed = t;
+        }
         tries++;
       }
       if (!placed) { passes++; cur = 3 - cur; continue; }
@@ -2388,14 +2430,23 @@ BG.games.go = {
     const mx = Math.max.apply(null, all);
     let sum = 0;
     const soft = all.map(v => { const e = Math.exp(v - mx); sum += e; return e; });
-    let pool = cand.slice();
+    // fieldOfView: 先验分排序 → 窗口内随机取样 fov 个
+    // (等价参考在引擎排序候选上限视野; 保证强候选大概率入池)
+    let pool = cand.map((idx, i) => ({ idx, lg: logits[i] }))
+      .sort((a, b) => b.lg - a.lg).map(r => r.idx);
     if (fov > 0 && fov < pool.length) {
+      pool = pool.slice(0, Math.min(pool.length,
+        Math.max(fov * 4, fov + 12)));
       for (let w = 0; w < fov; w++) {
         const S = w + Math.floor(this._rnd() * (pool.length - w));
         const x = pool[w]; pool[w] = pool[S]; pool[S] = x;
       }
       pool = pool.slice(0, fov);
     }
+    /* 重复局面禁着: 同形第 5 次的点不选 */
+    pool = pool.filter(idx => !BG.repViolation(st, pl,
+      [(idx / n) | 0, idx % n], G.apply.bind(G)));
+    if (!pool.length) return 'pass';
     const T0 = Date.now();
     let sims = 0, bestIdx = null, bestW = -1;
     for (const idx of pool) {
@@ -2421,7 +2472,8 @@ BG.games.go = {
 
 /* ================= 跳棋 (2/3/4/6 人 + AI) ================= */
 BG.games.checkers = {
-  name: '跳棋', icon: '⬡', min: 2, max: 6,
+  name: '跳棋', icon: '⬡', min: 2, max: 6, repEnabled: true,
+  winColor(pl) { return (this.PC6 && this.PC6[pl - 1]) || '#ffd37a'; },
   counts: [2, 3, 4, 6],                 // 5 人营位不对称, 不支持
   gridUnits() { return { w: 13 + 1.7, h: 17 * 0.86 + 2 }; },
   size() { return { w: 13 * BG.cs + 60, h: 17 * BG.cs * 0.86 + 70 }; },
@@ -2723,6 +2775,9 @@ BG.games.checkers = {
         let sc = gain * 10 + Math.random() * 3;
         if (G.inCamp(camp, to[0], to[1])
           && !G.inCamp(camp, from[0], from[1])) sc += 25;
+        /* 重复局面禁着: 同形第 5 次的步不选 */
+        if (BG.repViolation(st, pl, { idx, to, from },
+          G.apply.bind(G))) continue;
         cands.push({ mv: { idx, to, from }, sc });
       }
     });

@@ -44,37 +44,39 @@ function metaName(id) {
 
 /* 批量预读 mod.json(http; file:// 无 fetch 返 0 走旧路径)。
  * 返回成功条数; 单个失败(404/坏 JSON)跳过, 由旧路径兜底装载该模组 */
+/* script 标签装载(与 mod.js 同获取模式, file:// 不受 CORS 限) */
+function loadScript(url) {
+    return new Promise(res => {
+        const s = document.createElement('script');
+        s.src = url + '?v=' + Date.now();
+        s.onload = () => res(true);
+        s.onerror = () => res(false);
+        document.head.appendChild(s);
+    });
+}
+
 function loadModMeta(dirs, bases) {
-    const bs = bases || ['mods/', '/mods/', '../mods/'];
-    /* 协议守卫: file:// 下 fetch 一律被 CORS 拒绝(只会刷一屏红字),
-     * 直接返 0 让调用方走旧路径全量装载 mod.js */
-    const http = typeof location !== 'undefined'
-        && (location.protocol === 'http:'
-            || location.protocol === 'https:');
-    if (!http || typeof document === 'undefined')
+    const bs = bases || ['mods/', '/mods/', '../mods/', '/animals/mods/'];
+    /* 元数据 = desc.js(script 标签, 与 mod.js 同获取模式, file:// 可用):
+     * 每个 desc.js 向 window.MODS_DESC[dir] 写入 {meta,requires,requiresAny} */
+    if (typeof document === 'undefined')
         return Promise.resolve(0);
     const V = '?v=' + Date.now();
-    return Promise.all((dirs || []).map(dir => new Promise(res => {
-        let i = 0;
-        const tryOne = () => {
-            /* 只读 mod.json —— 未装载的模组不拉 mod.js、不执行任何代码;
-             * 缺 json 的模组在装载(用户应用)前不出现元数据 */
-            if (i >= bs.length) return res(null);
-            fetch(bs[i] + dir + '/mod.json' + V, { cache: 'no-store' })
-                .then(r => r.ok ? r.json() : Promise.reject(0))
-                .then(j => {
-                    if (j && typeof j === 'object')
-                        global.MODS_META[dir] = {
-                            meta: j.meta || {},
-                            requires: j.requires || [],
-                            requiresAny: j.requiresAny || [],
-                        };
-                    res(dir);
-                })
-                .catch(() => { i++; tryOne(); });
-        };
-        tryOne();
-    }))).then(rs => rs.filter(Boolean).length);
+    return Promise.all((dirs || []).map(async dir => {
+        global.MODS_DESC = global.MODS_DESC || {};
+        for (let i = 0; i < bs.length; i++) {
+            const ok = await loadScript(bs[i] + dir + '/desc.js' + V);
+            if (ok && global.MODS_DESC[dir]) {
+                global.MODS_META[dir] = {
+                    meta: global.MODS_DESC[dir].meta || {},
+                    requires: global.MODS_DESC[dir].requires || [],
+                    requiresAny: global.MODS_DESC[dir].requiresAny || [],
+                };
+                return dir;
+            }
+        }
+        return null;   // 全基地址失败: 由 MODS.dirs 目录名兜底
+    })).then(rs => rs.filter(Boolean).length);
 }
 
 /* 从 mod.js 源码只读提取元数据(不执行任何代码):
@@ -601,9 +603,14 @@ function modsToast(lines) {
 function managerUI(onApply) {
     if (typeof document === 'undefined') return null;
     const reg = (typeof MODS_REG !== 'undefined' && MODS_REG) || {};
-    /* 列表 = 已装载(全量) ∪ 仅持 mod.json 元数据的模组 */
-    const ids = Object.keys(reg).concat(Object.keys(global.MODS_META || {})
-        .filter(k => !reg[k]));
+    /* 列表 = 已装载(全量) ∪ 仅持 mod.json 元数据的模组
+     * ∪ 发现已知目录(MODS.dirs: file:// 无元数据时用目录名兜底) */
+    const dirsKnown = (typeof MODS !== 'undefined' && MODS
+      && Array.isArray(MODS.dirs)) ? MODS.dirs : [];
+    const ids = Object.keys(reg)
+      .concat(Object.keys(global.MODS_META || {}).filter(k => !reg[k]))
+      .concat(dirsKnown.filter(k => !reg[k]
+        && !(global.MODS_META && global.MODS_META[k])));
     let saved = null;
     try {
         saved = JSON.parse(localStorage.getItem('seawarMods2') || 'null');
@@ -671,9 +678,14 @@ function managerUI(onApply) {
         im.onload = () => { if (im.naturalWidth) d.appendChild(im); };
         im.onerror = () => { d.style.background = '#000'; };   // 无 icon.png: 纯黑
         const m = metaOf(id);
-        im.src = (m && m.icon)
-            ? modBase(id) + id + '/' + m.icon
-            : modBase(id) + id + '/icon.png';
+        if (m && m.icon)
+            im.src = modBase(id) + id + '/' + m.icon;
+        else if (m)
+            im.src = modBase(id) + id + '/icon.png';
+        else {
+            d.style.background = '#000';   // 无元数据(file://): 纯黑占位, 零请求
+            return d;
+        }
         // 不预先 append: 加载失败(404/损坏)时不会闪出"损坏图片"标志,
         // onerror 把容器刷成纯黑占位; 加载成功才由 onload 放入
         return d;
@@ -828,7 +840,7 @@ function managerUI(onApply) {
  * 成功前缀记入 MODS_BASE: 部署子目录页(如 /animals/cheat-mode_ddbw/)下
  * '../mods/' 才命中, 图标/物品图片路径必须跟随它而非写死 'mods/'。 */
 function loadModScripts(dirs, bases) {
-    const bs = bases || ['mods/', '/mods/', '../mods/'];
+    const bs = bases || ['mods/', '/mods/', '../mods/', '/animals/mods/'];
     if (typeof document === 'undefined')
         return Promise.resolve((dirs || []).slice());   // node: 调用方 require
     global.MODS_BASE = global.MODS_BASE || {};
@@ -887,6 +899,7 @@ const ModEngine = {
     compileHooks, runHookFn,
     registerMod, resolveOrder, applyMods, setPath, deepMerge,
     runChain, firstHit, managerUI, modsToast, loadModScripts, modBase,
+    loadScript,
     metaOf, metaName, requiresOf, requiresAnyOf, loadModMeta,
     extractMetaFromSource,
 };

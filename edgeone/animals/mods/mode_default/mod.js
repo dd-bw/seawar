@@ -78,7 +78,10 @@ g.ModEngine.registerMod('mode_default', {
         },
         overlap: { sameLayer: [ ['monkey', 'octopus', 'squid'] ] },
         preview: { overlapCells: true, noSupportCells: true, treeRootCells: true },
-        vars: {},
+        vars: {
+            land: ['monkey'],                                            // 陆生动物(核心落地/图层判定消费)
+            z: { tree: 0, train: 1, monkey: 2, octopus: 3, squid: 4 },   // 击沉图像图层序(底->顶)
+        },
     },
 
     patches: {
