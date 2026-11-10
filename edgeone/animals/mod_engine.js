@@ -422,60 +422,66 @@ function runHookFn(hooksList, fnName, ctx) {
 function resolveOrder(want, reg) {
     const errors = [], notices = [];
     const inList = new Set(want || []);
-    const seen = new Set();
     const nameOf = id => metaName(id);
-    const visit = (id, chain) => {
-        if (chain.includes(id)) {
-            errors.push('循环依赖: ' + chain.concat(id).join(' -> '));
-            return;
-        }
-        if (seen.has(id)) return;
-        seen.add(id);
-        const def = (reg && reg[id]) || global.MODS_META[id];
-        if (!def) { errors.push('模组不存在: ' + id); return; }
-        for (const item of requiresOf(id)) {
-            const members = Array.isArray(item) ? item : [item];
-            const have = members.filter(r =>
-                (reg && reg[r]) || global.MODS_META[r]);
-            if (!have.length) {
-                errors.push(nameOf(id) + ' 需要前置模组: '
-                    + members.map(nameOf).join(' & ')
-                    + '，但该模组不存在');
-                continue;
-            }
-            const loaded = have.filter(r => inList.has(r));
-            if (!loaded.length) {
-                errors.push(nameOf(id) + ' 需要前置模组: '
-                    + members.map(nameOf).join(' & ') + '，但其未加载');
-                continue;
-            }
-            for (const r of loaded) visit(r, chain.concat(id));
-        }
-    };
-    for (const id of want || []) visit(id, []);
-    // 稳定拓扑: 前置必须排在依赖之前(尽量保持用户相对顺序)
     const order = (want || []).slice();
+    /* 模组存在性 */
+    for (const id of order)
+        if (!((reg && reg[id]) || global.MODS_META[id]))
+            errors.push('模组不存在: ' + id);
+    /* 前置在某位置是否满足: 项间"或", 数组项=组内全部都在它前面 */
+    const check = (id, arr, i) => {
+        const items = requiresOf(id);
+        if (!items.length) return true;
+        const before = new Set(arr.slice(0, i));
+        return items.some(item => (Array.isArray(item) ? item : [item])
+            .every(r => before.has(r)));
+    };
+    const missingText = id => {
+        const arr = order, i = arr.indexOf(id);
+        const before = new Set(arr.slice(0, Math.max(i, 0)));
+        return requiresOf(id).map(item => {
+            const members = (Array.isArray(item) ? item : [item])
+                .filter(r => inList.has(r));
+            return members.length ? members.filter(r => !before.has(r))
+                .map(nameOf).join(' & ') : '（模组不存在）';
+        }).join(' / ');
+    };
     if (!errors.length) {
-        let moved = true, guard = 0;
-        while (moved && guard++ < 100) {
-            moved = false;
+        /* 自上而下扫描: 前置不满足 → 后移到末尾重扫; 已在末尾且仍不
+         * 满足 → 原地留下(终扫确认为缺少前置)。
+         * 循环检测: 同一模组连续被移动 且 整体顺序状态重复 → 循环前置 */
+        const seenStates = new Set();
+        const movedTimes = {};
+        let lastMoved = null;
+        let changed = true, guard = 0;
+        while (changed && guard++ < 200) {
+            changed = false;
             for (let i = 0; i < order.length; i++) {
-                for (const r of requiresOf(order[i])
-                    .flatMap(item => Array.isArray(item) ? item : [item])
-                    .filter(x => inList.has(x))) {
-                    const j = order.indexOf(r);
-                    if (j > i) {
-                        const dep = order[i];
-                        order.splice(j, 1);
-                        order.splice(i, 0, r);
-                        notices.push('已自动调整顺序: "' + nameOf(r)
-                            + '" 需先于 "' + nameOf(dep) + '" 加载');
-                        moved = true;
-                        break;
-                    }
+                const id = order[i];
+                if (check(id, order, i)) continue;
+                if (i === order.length - 1) continue;   // 末尾: 留待终扫
+                order.splice(i, 1);
+                order.push(id);
+                movedTimes[id] = (movedTimes[id] || 0) + 1;
+                const state = order.join('|');
+                if (movedTimes[id] >= 2 && seenStates.has(state)) {
+                    errors.push('循环前置: "' + nameOf(id)
+                        + '" 在移动过程中反复出现同一顺序状态, '
+                        + '判定为循环依赖, 拒绝加载');
+                    return { order, errors, notices };
                 }
-                if (moved) break;
+                seenStates.add(state);
+                lastMoved = id;
+                notices.push('已自动调整顺序: "' + nameOf(id) + '"');
+                changed = true;
+                break;   // 重扫
             }
+        }
+        /* 终扫确认: 最终顺序里仍不满足的 = 缺少前置 */
+        for (let i = 0; i < order.length; i++) {
+            if (!check(order[i], order, i))
+                errors.push(nameOf(order[i]) + ' 缺少前置模组: '
+                    + missingText(order[i]) + '（移动到末尾也无法满足）');
         }
     }
     return { order, errors, notices };

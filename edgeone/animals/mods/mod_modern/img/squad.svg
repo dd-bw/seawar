@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 30">
+  <!-- 突击小队: 三名 infantry 剪影 -->
+  <g fill="#3d5a2a" stroke="#1c2d12" stroke-width="1">
+    <g transform="translate(5,4)">
+      <circle cx="8" cy="5" r="4"/>
+      <rect x="4" y="10" width="8" height="12" rx="2"/>
+      <rect x="11" y="11" width="9" height="3" rx="1"/>
+    </g>
+    <g transform="translate(33,4)">
+      <circle cx="8" cy="5" r="4"/>
+      <rect x="4" y="10" width="8" height="12" rx="2"/>
+      <rect x="11" y="11" width="9" height="3" rx="1"/>
+    </g>
+    <g transform="translate(61,4)">
+      <circle cx="8" cy="5" r="4"/>
+      <rect x="4" y="10" width="8" height="12" rx="2"/>
+      <rect x="11" y="11" width="9" height="3" rx="1"/>
+    </g>
+  </g>
+</svg>
