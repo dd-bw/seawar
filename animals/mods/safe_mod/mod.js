@@ -67,10 +67,16 @@ function panic() {
     }, 50);
 }
 
-/* ---- 同时按键计数(按下集合, 松开移除; 失焦清空防卡键) ---- */
+/* ---- 同时按键计数(按下集合, 松开移除; 失焦清空防卡键) ----
+ * 另: 单按 问号(?) 或 斜杠(/) 立即离场(无需凑满 5 键) ---- */
 const pressed = new Set();
 function onKeyDown(e) {
-    if (!e || e.repeat) return;   // 长按连发不重复计数
+    if (!e) return;
+    /* 输入框/文本域打字不触发(昵称/网址等正常输入) */
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    if (e.key === '/' || e.key === '?') { pressed.clear(); panic(); return; }
+    if (e.repeat) return;   // 长按连发不重复计数
     pressed.add(e.key);
     if (pressed.size > 5) { pressed.clear(); panic(); }
 }
@@ -98,7 +104,7 @@ function injectGear() {
     btn.setAttribute('data-mod-ui', 'safe_mod');   // 卸载统一清理
     btn.textContent = '⚙';
     btn.title = '安全模组: 离场跳转网址设置';
-    btn.style.cssText = 'position:fixed;top:120px;right:8px;z-index:630;'
+    btn.style.cssText = 'position:fixed;top:120px;right:8px;z-index:960;'
         + 'width:38px;height:38px;line-height:1;font-size:20px;'
         + 'display:flex;align-items:center;justify-content:center;'
         + 'border:1px solid #3a5570;border-radius:8px;'
@@ -107,7 +113,7 @@ function injectGear() {
     const panel = document.createElement('div');
     panel.id = 'safeModPanel';
     panel.setAttribute('data-mod-ui', 'safe_mod');
-    panel.style.cssText = 'position:fixed;top:164px;right:8px;z-index:630;'
+    panel.style.cssText = 'position:fixed;top:164px;right:8px;z-index:960;'
         + 'display:none;background:rgba(10,20,35,.95);border:1px solid #678;'
         + 'border-radius:8px;padding:10px;width:300px;color:#cde;'
         + 'font-size:12px;line-height:1.7;';

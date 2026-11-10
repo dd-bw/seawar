@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-94';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-105';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -216,20 +216,23 @@ async function _modsBoot(forcedDirs) {
   MODS.errors = res.errors.slice(); MODS.notices = res.notices.slice();
   if (res.errors.length) {
     MODS.err = '模组解析失败: ' + res.errors.join('; ');
-  } else {
-    /* 快照原始物体表: 第三方模组可能原地清空重塞占位符,
-     * 卸载/复位时还原(_resetUIForMods 9c) */
-    if (typeof OBJECTS !== 'undefined' && !window._OBJECTS_BASE)
-      window._OBJECTS_BASE = OBJECTS.map(o =>
-        JSON.parse(JSON.stringify(o)));
-    const r2 = ModEngine.applyMods(res.order, reg, C, window.Game);
-    MODS.errors = MODS.errors.concat(r2.errors);
-    if (r2.errors.length) {
-      MODS.err = r2.errors.join('; ');
-      console.error('[mods] ✗ 装配失败完整报告(模组已装载但补丁出错):');
-      for (const e of r2.errors) console.error('   ✗ ' + e);
+    } else {
+        const r2 = ModEngine.applyMods(res.order, reg, C, window.Game);
+        MODS.errors = MODS.errors.concat(r2.errors);
+        if (r2.errors.length) {
+          MODS.err = r2.errors.join('; ');
+          console.error('[mods] ✗ 装配失败完整报告(模组已装载但补丁出错):');
+          for (const e of r2.errors) console.error('   ✗ ' + e);
+        }
+        /* 快照物体基线(必须在装配后): 基线=模组填充后的物体表 ——
+         * 热应用复位(_resetUIForMods 9c)还原到这份基线。
+         * 装配前快照会得到空数组基线, 热应用一复位物体全消失;
+         * 空基线且当前有物体时允许重新快照(自愈) */
+        if (typeof OBJECTS !== 'undefined'
+            && (!window._OBJECTS_BASE || !window._OBJECTS_BASE.length))
+          window._OBJECTS_BASE = OBJECTS.map(o =>
+            JSON.parse(JSON.stringify(o)));
     }
-  }
   /* 判定未被补丁时: 用合并后的声明式规则合成默认实现 */
   if (!C.__patched.has('canPlace'))
     C.canPlace = (objs, o, r, c, t) =>
@@ -246,7 +249,7 @@ async function _modsBoot(forcedDirs) {
     OBJECTS.length = 0;   // const 数组: 替换内容(引用不变)
     for (const d of src)
       OBJECTS.push({ key: d.key, name: d.label, cells: d.cells,
-        _adj: d.adj, img: d.img });
+        _adj: d.adj, img: d.img, _fitImg: d._fitImg });
   }
   /* 底层配置覆盖(棋盘尺寸/格子像素) —— 在 Game 实例化前生效 */
   A_BOARD = (C.config.boardSize | 0) || 10;
@@ -432,13 +435,28 @@ function orientXform(def, rot, mirror, pw, ph) {
   return { a: L.a, b: L.b, c: L.c, d: L.d, e: -mx, f: -my };
 }
 
-/* 在 ctx 上按朝向整图绘制 im(每格 s 像素, 网格偏移 c0,r0) */
+/* 在 ctx 上按朝向整图绘制 im(每格 s 像素, 网格偏移 c0,r0)
+ * def._fitImg: 图片等比缩放到形状外接框内(contain) —— 两维都不超过
+ * 对应边长的最大缩放, 框内居中; 用于 camp 单位等非网格比图片 */
 function drawOriented(ctx, def, rot, mirror, im, s, c0, r0) {
-  const pw = Math.round(im.width / PCELL), ph = Math.round(im.height / PCELL);
+  const fit = !!(def && def._fitImg);
+  let pw, ph, ddx = 0, ddy = 0, dw = 0, dh = 0;
+  if (fit) {
+    const cs = Array.isArray(def.cells) ? def.cells : def.base;
+    pw = Math.max(...cs.map(c => c[1])) + 1;   // 外接框宽(格)
+    ph = Math.max(...cs.map(c => c[0])) + 1;   // 外接框高(格)
+    const k = Math.min(pw * s / im.width, ph * s / im.height);
+    dw = im.width * k; dh = im.height * k;
+    ddx = (pw * s - dw) / 2; ddy = (ph * s - dh) / 2;
+  } else {
+    pw = Math.round(im.width / PCELL);
+    ph = Math.round(im.height / PCELL);
+  }
   const t = orientXform(def, rot, mirror, pw, ph);
   ctx.save();
   ctx.transform(t.a, t.b, t.c, t.d, (c0 + t.e) * s, (r0 + t.f) * s);
-  ctx.drawImage(im, 0, 0, im.width, im.height, 0, 0, pw * s, ph * s);
+  if (fit) ctx.drawImage(im, 0, 0, im.width, im.height, ddx, ddy, dw, dh);
+  else ctx.drawImage(im, 0, 0, im.width, im.height, 0, 0, pw * s, ph * s);
   ctx.restore();
 }
 
@@ -459,6 +477,7 @@ function orientBBox(def, rot, mirror, im, s) {
 class AObject {
   constructor(def) {
     this.key = def.key; this.name = def.name; this.base = def.cells;
+    this._fitImg = !!def._fitImg;   // 图片自适应形状外接框(召唤/部署保留)
     this.rot = 0; this.mirror = 0;
     this.r = null; this.c = null; this.placed = false;
     this.hits = new Set();

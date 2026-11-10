@@ -35,6 +35,16 @@ M.registerCamp = function (id, data) {
                 throw new Error('单位 id 在阵营内重复: ' + u.id);
             seen.add(full);
             const n = Object.assign({}, u, { id: full, _fileId: u.id });
+            /* accessory 附属物 id 同样加阵营前缀(与单位一致) */
+            if (Array.isArray(u.accessory))
+                n.accessory = u.accessory.map(a => {
+                    const afull = id + '_' + a.id;
+                    if (seen.has(afull))
+                        throw new Error('单位 id 在阵营内重复: ' + a.id);
+                    seen.add(afull);
+                    return Object.assign({}, a,
+                        { id: afull, _fileId: a.id });
+                });
             return n;
         });
         const camp = Object.assign(
@@ -67,11 +77,25 @@ M.unitImg = function (u) {
     return M.imgBase() + bare.toLowerCase() + '.png';
 };
 
+/* 按显示名查隐藏单位/附属物的 id(召唤逻辑用); 找不到返回 null */
+function sumIdByName(sumName) {
+    for (const id in M._camps)
+        for (const u of (M._camps[id].units || [])) {
+            if (u.hidden && u.name === sumName) return u.id;
+            for (const acc of (u.accessory || []))
+                if (acc.hidden && acc.name === sumName) return acc.id;
+        }
+    return null;
+}
+
 /* 按物体 id 查阵营单位(place 等扩展字段的数据源) */
 M.unitByKey = function (key) {
     for (const id in M._camps)
-        for (const u of (M._camps[id].units || []))
+        for (const u of (M._camps[id].units || [])) {
             if (u.id === key) return u;
+            for (const acc of (u.accessory || []))
+                if (acc.id === key) return acc;
+        }
     return null;
 };
 
@@ -123,8 +147,22 @@ M.finalize = function () {
             allIds.push(u.id);
             if (!u.hidden) {
                 objs.push({ key: u.id, name: u.id, label: u.name, img: u.img,
-                    place: u.place, shape: u.shape, adj: [0, 0] });
+                    place: u.place, shape: u.shape, adj: [0, 0],
+                    _fitImg: true });
                 rules.layers[u.id] = { layers: ['lower'],
+                    pick: [{ if: { always: true }, layer: 'lower' }],
+                    fallback: 'reject' };
+            }
+            /* accessory 附属物: 与外层物体完全相同的定义格式
+             * (id/place/name/shape/img...), 展开为独立物体进坞/进图片链;
+             * 图片省略时走 unitImg 按 id 推导(img/ 下同名 png) */
+            for (const acc of (u.accessory || [])) {
+                allIds.push(acc.id);
+                if (acc.hidden) continue;
+                objs.push({ key: acc.id, name: acc.id, label: acc.name,
+                    img: acc.img, place: acc.place, shape: acc.shape,
+                    adj: [0, 0], _fitImg: true });
+                rules.layers[acc.id] = { layers: ['lower'],
                     pick: [{ if: { always: true }, layer: 'lower' }],
                     fallback: 'reject' };
             }
@@ -144,7 +182,8 @@ M.finalize = function () {
                 OBJECTS.length = 0;
                 for (const o of C.objects.filter(d => d.placeable !== false))
                     OBJECTS.push({ key: o.name, name: o.label,
-                        cells: o.shape, _adj: o.adj, img: o.img });
+                        cells: o.shape, _adj: o.adj, img: o.img,
+                        _fitImg: o._fitImg });
             }
         } catch (e) {}
     }
@@ -325,17 +364,19 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                 }
             });
 
-            /* 召唤逻辑: 部署里含"部署：XXX"特性的单位 → 追加其 hidden 单位 */
+            /* 召唤逻辑: 部署里含"部署：XXX"特性的单位 → 追加其 hidden 单位
+             * (隐藏单位可以是阵营 units, 也可以是其他单位的 accessory) */
             for (const o of P.objs) {
-                const data = units.find(u => u.id === o.key);
+                const data = M.unitByKey(o.key);
                 if (!data || !data.traits || data.traits.indexOf('部署：') < 0) continue;
                 const sumName = data.traits.split('部署：')[1].trim();
-                const sum = units.find(u => u.name === sumName && u.hidden);
+                const sum = M.unitByKey(sumIdByName(sumName)) || null;
                 if (!sum || P.objs.some(x => x.key === sum.id)) continue;
                 const AObjectClass = P.objs[0].constructor;
                 const squadObj = new AObjectClass({
                     key: sum.id, name: sum.name, cells: sum.shape,
-                    _adj: [0, 0], img: 'img/black.png'
+                    _adj: [0, 0], img: sum.img ? M.imgBase() + sum.img
+                        : M.unitImg(sum), _fitImg: true
                 });
                 squadObj.traitsStr = sum.traits;
                 squadObj.patterns = sum.patterns;
@@ -356,7 +397,8 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                     OBJECTS.push({ key: o.key,
                         name: o.name || (u && u.name) || o.key,
                         cells: (u && u.shape) || o.base || [[0, 0]],
-                        _adj: [0, 0], img: o._img
+                        _adj: [0, 0], _fitImg: o._fitImg,
+                        img: o._img
                             || ((u && u.img) ? M.imgBase() + u.img
                                 : M.unitImg({ id: o.key })) });
                 });
@@ -419,37 +461,6 @@ function createModernLobby() {
         <button onclick="if(window.game) window.game._openMods()" style="padding:10px 30px;font-size:16px;background:#26303e;color:#9ab;border:1px solid #456;border-radius:6px;cursor:pointer;">模组管理器</button>
     `;
     document.body.appendChild(lobby);
-    /* 恢复上局(出错自修复保存的快照): 快进到战斗阶段并应用摆位/回合 */
-    if (M.hasSave()) {
-        const rb = document.createElement('button');
-        rb.textContent = '恢复上局（实验性）';
-        rb.style.cssText = 'padding:12px 40px;font-size:18px;'
-            + 'background:#2c6e8f;color:#fff;border:none;'
-            + 'border-radius:10px;cursor:pointer;margin-bottom:16px;';
-        rb.onclick = () => {
-            lobby.style.display = 'none';
-            try {
-                if (!g.game) return;
-                let snap = null;
-                try { snap = JSON.parse(
-                    localStorage.getItem('modModernSave') || 'null'); }
-                catch (e) {}
-                if (!snap || !snap.n) return;
-                g.game.startHotseat(snap.n);        // 重建新局(含坞/交接)
-                if (M.tryRestore(g.game)) {
-                    g.game.phase = 'battle';
-                    if (g.game._hsBattle) g.game._hsBattle();
-                    g.game.hs.turn = snap.turn;     // _hsBattle 会清零, 再回填
-                    if (g.game._hsDrawAll) g.game._hsDrawAll();
-                    if (g.game.setStatus)
-                        g.game.setStatus('已恢复上局（实验性自修复），'
-                            + '继续开火即可');
-                    localStorage.removeItem('modModernSave');
-                }
-            } catch (e) { console.error('[现代战争] 恢复上局失败:', e); }
-        };
-        lobby.insertBefore(rb, lobby.querySelector('#mwStart'));
-    }
     let playerCount = 2;
     const cnt = lobby.querySelector('#mw-count');
     lobby.querySelector('#mwDec').onclick = () => { playerCount = Math.max(2, playerCount - 1); cnt.textContent = playerCount; };
@@ -656,91 +667,6 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
 }
 
 /* ---- 流程钩子(mod.js 的 patches 全部委托到这里; prev 由 mod.js 传入) ---- */
-/* ---- 出错自修复: 局面快照 ----
- * saveState: 轮战局面(玩家物体摆位/命中/圈叉/存活 + 共用地形 + 回合游标)
- * 存 localStorage('modModernSave'); tryRestore: 把快照应用回
- * 刚 startHotseat 的新局(按 key 匹配物体, 隐藏召唤单位现造) */
-M.saveState = function (game) {
-    if (!game || !game.hs || !game.hs.order || !game.hs.order.length)
-        return false;
-    const snap = {
-        v: 1, n: game.hs.n, idx: game.hs.idx, turn: game.hs.turn,
-        phase: game.phase, mode: game.mode, flyOn: !!game.flyOn,
-        terrain: game.hs.order[0].terrain,
-        players: game.hs.order.map(p => ({
-            uid: p.uid, name: p.name, alive: p.alive,
-            moves: p.moves || {},
-            objs: (p.objs || []).filter(o => o && o.key).map(o => ({
-                key: o.key, rot: o.rot || 0, mirror: o.mirror || 0,
-                r: o.r, c: o.c, placed: !!o.placed,
-                hits: Array.from(o.hits || []),
-                parentId: o.parentId || null,
-            })),
-        })),
-    };
-    try {
-        localStorage.setItem('modModernSave', JSON.stringify(snap));
-        return true;
-    } catch (e) { return false; }
-};
-M.hasSave = function () {
-    try { return !!JSON.parse(localStorage.getItem('modModernSave') || 'null'); }
-    catch (e) { return false; }
-};
-/* 控制台自修复命令: ModModern.recover()
- * 保存当前局面并重载页面; 重载后大厅出现"恢复上局（实验性）"可继续 */
-M.recover = function () {
-    let saved = false;
-    try { saved = M.saveState(window.game); } catch (e) {}
-    console.log('[现代战争] 自修复: '
-        + (saved ? '局面已保存, 重载后大厅可"恢复上局"' : '无局可存(纯重载)')
-        + ', 重载页面…');
-    setTimeout(() => { try { location.reload(); } catch (e) {} }, 300);
-    return saved ? '已保存, 正在重载…' : '无局可存, 正在重载…';
-};
-/* 控制台只存不重载: ModModern.save() */
-M.save = function () { return M.saveState(window.game); };
-M.tryRestore = function (game) {
-    let snap = null;
-    try { snap = JSON.parse(localStorage.getItem('modModernSave') || 'null'); }
-    catch (e) {}
-    if (!snap || !game || !game.hs || !game.hs.order) return false;
-    try {
-        if (snap.n && game.hs.n !== snap.n) return false;   // 人数变了不恢复
-        if (snap.terrain)
-            game.hs.order.forEach(p => { p.terrain = snap.terrain; });
-        for (let i = 0; i < game.hs.order.length
-            && i < snap.players.length; i++) {
-            const P = game.hs.order[i], S = snap.players[i];
-            P.alive = S.alive; P.moves = S.moves || {};
-            for (const so of S.objs || []) {
-                let o = P.objs.find(x => x.key === so.key);
-                if (!o) {
-                    /* 隐藏召唤单位(如突击小队)不在新局物体表: 现造 */
-                    try {
-                        const Ctor = P.objs[0] && P.objs[0].constructor;
-                        if (!Ctor) continue;
-                        const u = M.unitByKey(so.key);
-                        o = new Ctor({ key: so.key, name: (u && u.name)
-                            || so.key, cells: (u && u.shape) || [[0, 0]],
-                            _adj: [0, 0], img: 'img/black.png' });
-                        o.traitsStr = (u && u.traits) || '';
-                        o.patterns = (u && u.patterns) || [];
-                        o.stats = (u && u.stats)
-                            || { armor: 0, pierce: 0, stealth: 0 };
-                        o.parentId = so.parentId || null;
-                        P.objs.push(o);
-                    } catch (e) { continue; }
-                }
-                o.rot = so.rot; o.mirror = so.mirror;
-                o.r = so.r; o.c = so.c; o.placed = so.placed;
-                o.hits = new Set(so.hits || []);
-            }
-        }
-        game.hs.idx = snap.idx; game.hs.turn = snap.turn;
-        return true;
-    } catch (e) { console.error('[现代战争] 恢复失败:', e); return false; }
-};
 
 /* 阵营图片预加载: 全部单位(可见+隐藏召唤)+阵营图标, 装载时即请求,
  * 避免进对局/开火时才现载。IMG 已有则跳过(幂等, 可重复调用) */
@@ -751,8 +677,11 @@ M.preloadCampImages = function (onDone) {
     const jobs = [];
     for (const id in M._camps) {
         const c = M._camps[id];
-        (c.units || []).forEach(u =>
-            jobs.push({ key: u.id, src: M.unitImg(u) }));
+        (c.units || []).forEach(u => {
+            jobs.push({ key: u.id, src: M.unitImg(u) });
+            (u.accessory || []).forEach(acc =>
+                jobs.push({ key: acc.id, src: M.unitImg(acc) }));
+        });
         if (c.icon) jobs.push({
             key: 'campicon_' + id, src: M.imgBase() + c.icon });
     }
@@ -815,19 +744,6 @@ M.hooks = {
         ensureCoreCanPlace();          /* Core 重建后重包 place 校验 */
         const r = prev.call(this);     /* 原 _bindUI 无参 */
         setTimeout(() => { try { createModernLobby(); } catch (e) {} }, 100);
-        /* 刷新自动保存上局(仅现代战争): beforeunload 时写快照,
-         * 重载后大厅"恢复上局（实验性）"可继续 */
-        if (typeof window !== 'undefined' && !window._mwAutoSave) {
-            window._mwAutoSave = true;
-            window.addEventListener('beforeunload', () => {
-                try {
-                    const g2 = window.game;
-                    if (g2 && g2.mode === 'hs' && g2._isModern
-                        && (g2.phase === 'battle' || g2.phase === 'deploy'))
-                        M.saveState(g2);
-                } catch (e) {}
-            });
-        }
         if (typeof window !== 'undefined' && !window._mwKeyBound) {
             window._mwKeyBound = true;
             /* 回车统一路由(单一权威, 仅现代战争):

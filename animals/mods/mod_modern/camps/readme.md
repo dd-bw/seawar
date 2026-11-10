@@ -148,7 +148,7 @@ mod.js 的装载链保证顺序，不会丢失）：
 
 ### 出错自修复（控制台命令 + 刷新自动存档）
 
-- `ModModern.recover()` —— **保存当前局面快照并重载页面**；
+- `ModModern.recover()` 已移除（恢复上局功能删除）。
 - `ModModern.save()` —— 只保存快照不重载；
 - `beforeunload`（刷新/关闭）时**自动保存**：仅现代战争实例
   （`startHotseat` 钩子打的 `g._isModern` 标记）且处于 battle/deploy 阶段；

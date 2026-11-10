@@ -33,11 +33,16 @@ window.ModModern.registerCamp('A', {
           traits: '装甲I，部署：突击小队', stats: { armor: 1, pierce: 0, stealth: 0 },
           patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 },
                       { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ],
-          desc: '战车。附带一支突击小队。', img: 'bradley.png' },
-        { id: 'A_squad', place: 'both', name: '突击小队', shape: [[0,0],[0,1],[0,2]],
-          traits: '轻步兵', stats: { armor: 0, pierce: 0, stealth: 0 },
-          patterns: [ { name: '1x3扫射', type: 'attack', w: 3, h: 1 } ],
-          desc: '由布雷德利释放的步兵单位。', hidden: true, img: 'black.png' },
+          desc: '战车。附带一支突击小队。', img: 'bradley.png',
+          /* accessory 附属物: 与外层物体完全相同的定义格式
+           * (id/place/name/shape/img...), 展开进物体坞/图片链;
+           * hidden: true = 不入军火库, 由本单位的"部署：XXX"特性召唤 */
+          accessory: [
+            { id: 'A_squad', place: 'both', name: '突击小队', shape: [[0,0],[0,1],[0,2]],
+              traits: '轻步兵', stats: { armor: 0, pierce: 0, stealth: 0 },
+              patterns: [ { name: '1x3扫射', type: 'attack', w: 3, h: 1 } ],
+              desc: '由布雷德利释放的步兵单位。', hidden: true, img: 'squad.png' },
+          ] },
         { id: 'A_m109', place: 'land', name: 'M109帕拉丁', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]],
           traits: '破甲II', stats: { armor: 0, pierce: 2, stealth: 0 },
           patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ],
