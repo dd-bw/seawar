@@ -172,11 +172,17 @@ function numDiv(a, b) {
 }
 /* 数值是否"纯数"(无字母) — 用于线形式等 */
 function numNoVar(n) { return Object.keys(n.v).length === 0; }
-/* 纯数值近似(仅画布定位/命中用; 显示永远走精确串) */
+/* 纯数值近似(仅画布定位/命中用; 显示永远走精确串)
+ * 字母项取当前滑条值(S.vars); 未注册的字母按 0 */
 function numApprox(n) {
-    let x = n.r.n / n.r.d;
-    for (const k of Object.keys(n.s)) x += n.s[k].n / n.s[k].d * Math.sqrt(Number(k));
-    for (const k of Object.keys(n.v)) x += 0;   // 字母无法定位 → 0
+    if (!n) return 0;
+    let x = Number(n.r.n) / Number(n.r.d);
+    for (const k of Object.keys(n.s))
+        x += Number(n.s[k].n) / Number(n.s[k].d) * Math.sqrt(Number(k));
+    for (const k of Object.keys(n.v)) {
+        const sv = S && S.vars && S.vars[k.replace(/\^2$/, '')];
+        x += Number(n.v[k].n) / Number(n.v[k].d) * (sv ? sv.val : 0);
+    }
     return x;
 }
 /* 是否有字母项(字母点画在可定位处时打 "?" 标记) */
@@ -447,9 +453,21 @@ function sqrtNum(kBig) {
     return { x: numZero(), y: numZero(),
         c: { r: R(0n, 1n), s: { [sf]: R(BigInt(cf), 1n) }, v: {} } };
 }
-/* 点输入: "x,y" 逗号两侧都是常数(可含字母/根号) */
+/* 点输入: "x,y" 或 "(x,y)" —— 顶层逗号分割(括号内不算) */
 function parsePointInput(src) {
-    /* 顶层逗号分割(括号内不算) */
+    src = src.trim();
+    /* 剥掉最外层包裹括号: "(a,b)" → "a,b" */
+    if (src.startsWith('(') && src.endsWith(')')) {
+        let depth = 0, matched = false;
+        for (let i = 0; i < src.length; i++) {
+            if (src[i] === '(') depth++;
+            else if (src[i] === ')') {
+                depth--;
+                if (depth === 0) { matched = (i === src.length - 1); break; }
+            }
+        }
+        if (matched) src = src.slice(1, -1).trim();
+    }
     const parts = [];
     let depth = 0, cur = '';
     for (const ch of src) {
@@ -667,11 +685,34 @@ const S = {
     mode: null,                  // 'sym'|'conn'|'xint'|'perp'
     modeSrc: null,               // 模式已选第一个对象
     ptSeq: 0, lnSeq: 0,
+    vars: {},                    // 字母 → {val, min, max}(滑条运行时取值)
     view: { ox: 0, oy: 0, scale: 48 },   // 视图: 原点屏幕偏移 + 每单位像素
     el: null, canvas: null, ctx: null,
 };
 const PALETTE = ['#4fc3f7', '#ffb74d', '#81c784', '#e57373', '#ba68c8',
     '#4dd0e1', '#ffd54f', '#f06292'];
+/* 从若干 Num 收集字母名(基础字母: a^2→a, ab→a+b 拆分) */
+function collectVarNames(nums) {
+    const out = [];
+    const seen = new Set();
+    for (const n of nums) {
+        if (!n) continue;
+        for (const k of Object.keys(n.v)) {
+            for (const ch of k.replace(/\^2$/, '').split(''))
+                if (!seen.has(ch)) { seen.add(ch); out.push(ch); }
+        }
+    }
+    return out;
+}
+/* 新字母 → 建滑条(默认 1, 范围 -10..10) */
+function registerVars(nums) {
+    for (const name of collectVarNames(nums)) {
+        if (!S.vars[name]) {
+            S.vars[name] = { val: 1, min: -10, max: 10 };
+        }
+    }
+    if (Object.keys(S.vars).length) refreshVarPanel();
+}
 function nextPtLabel() {
     S.ptSeq++;
     const n = S.ptSeq;
@@ -680,21 +721,40 @@ function nextPtLabel() {
 }
 function nextLnLabel() { S.lnSeq++; return 'L' + S.lnSeq; }
 function addPoint(x, y) {
+    const dup = S.pts.find(p => numEq(p.x, x) && numEq(p.y, y));
+    if (dup) { dup._dup = true; return dup; }
     const p = { kind: 'pt', id: 'pt' + S.ptSeq, label: nextPtLabel(),
-        x, y, color: PALETTE[(S.pts.length) % PALETTE.length] };
+        x, y, color: PALETTE[(S.pts.length) % PALETTE.length], width: 1.5 };
     S.pts.push(p);
+    registerVars([x, y]);
+    refreshObjList();
     return p;
 }
 function addLine(A, B, C) {
+    const dup = S.lines.find(l => sameLine(l, { A, B, C }));
+    if (dup) { dup._dup = true; return dup; }
     const l = { kind: 'ln', id: 'ln' + S.lnSeq, label: nextLnLabel(),
-        A, B, C, color: PALETTE[(S.lines.length + 3) % PALETTE.length] };
+        A, B, C, color: PALETTE[(S.lines.length + 3) % PALETTE.length], width: 1.5 };
     S.lines.push(l);
+    registerVars([A, B, C]);
+    refreshObjList();
     return l;
+}
+/* 两线完全重合: 系数两两乘积相等(含倍数, 精确比较) */
+function sameLine(l1, l2) {
+    if (numIsZero(l1.A) && numIsZero(l1.B)) return false;
+    return numEq(numMul(l1.A, l2.B), numMul(l2.A, l1.B))
+        && numEq(numMul(l1.A, l2.C), numMul(l2.A, l1.C))
+        && numEq(numMul(l1.B, l2.C), numMul(l2.B, l1.C));
 }
 function clearAll() {
     S.pts = []; S.lines = []; S.ptSeq = 0; S.lnSeq = 0;
     S.sel = null; S.mode = null; S.modeSrc = null;
+    S.vars = {};
     setStatus('已清空');
+    refreshVarPanel();
+    refreshObjList();
+    closeObjPanel();
     refreshForms();
 }
 
@@ -706,13 +766,14 @@ function buildTool() {
     root.id = 'plsymTool';
     root.setAttribute('data-mod-ui', 'point_line_sym');
     root.style.cssText = 'position:fixed;inset:0;z-index:320;display:flex;'
-        + 'background:rgba(8,15,26,0.96);color:#cfe3f5;'
+        + 'background:#080f1a;color:#cfe3f5;'
         + 'font-family:"Segoe UI",system-ui,sans-serif;';
     root.innerHTML =
         '<style>.pl-frac{display:inline-flex;flex-direction:column;align-items:center;'
-        + 'vertical-align:-0.9em;line-height:1.15;font-size:0.82em;}'
+        + 'vertical-align:middle;line-height:1.12;font-size:0.82em;margin:0 1px;'
+        + 'transform:translateY(-0.08em);}'
         + '.pl-frac span:first-child{border-bottom:1px solid currentColor;'
-        + 'padding:0 2px;}.pl-frac span:last-child{padding:0 2px;}</style>'
+        + 'padding:0 2px 1px;}.pl-frac span:last-child{padding:0 2px;}</style>'
         + '<div style="width:300px;min-width:300px;padding:14px;box-sizing:border-box;'
         + 'display:flex;flex-direction:column;gap:10px;border-right:1px solid #22364e;">'
         + '<div style="font-size:18px;font-weight:700;color:#8fc7ff;">点线对称 · 数学工具</div>'
@@ -724,8 +785,9 @@ function buildTool() {
         + 'color:#fff;border:none;border-radius:6px;cursor:pointer;'
         + 'font-size:14px;">提交</button></div>'
         + '<div style="font-size:11px;color:#7d95ad;line-height:1.6;">'
-        + '点: 1,2 / 1/2,√3 / a,b<br>线: y=x+1 / 2x+3y=5 / x=1<br>'
+        + '点: 1,2 / (1,2) / 1/2,√3 / a,b<br>线: y=x+1 / 2x-y=3 / x/2+y/3=1<br>'
         + '小数自动转分数; 支持 √k 与单字母<br>'
+        + '字母自动创建滑条, 拖动即时更新图形<br>'
         + '点选中后按 对称/连线/交点/中垂, 或按住 Shift 直接点第二个对象</div>'
         + '<div style="display:flex;gap:6px;flex-wrap:wrap;">'
         + '<button class="plMode" data-m="sym" style="padding:6px 10px;background:#12253a;color:#8fc7ff;border:1px solid #3a5570;border-radius:6px;cursor:pointer;">对称</button>'
@@ -733,15 +795,31 @@ function buildTool() {
         + '<button class="plMode" data-m="xint" style="padding:6px 10px;background:#12253a;color:#8fc7ff;border:1px solid #3a5570;border-radius:6px;cursor:pointer;">交点</button>'
         + '<button class="plMode" data-m="perp" style="padding:6px 10px;background:#12253a;color:#8fc7ff;border:1px solid #3a5570;border-radius:6px;cursor:pointer;">中垂</button>'
         + '<button id="plsymClear" style="padding:6px 10px;background:#3a2328;color:#e89aa4;border:1px solid #7a4450;border-radius:6px;cursor:pointer;">清空</button>'
-        + '<button id="plsymClose" style="padding:6px 10px;background:#22303f;color:#9fb4c9;border:1px solid #3a5570;border-radius:6px;cursor:pointer;">关闭</button></div>'
+        + '<button id="plsymDel" style="padding:6px 10px;background:#3a2328;color:#e89aa4;border:1px solid #7a4450;border-radius:6px;cursor:pointer;">删除</button></div>'
         + '<div id="plsymStatus" style="font-size:12px;color:#9fe0b0;min-height:16px;"></div>'
-        + '<div id="plsymForms" style="flex:1;overflow:auto;font-size:13px;'
-        + 'line-height:2.1;background:#0d1826;border:1px solid #22364e;'
-        + 'border-radius:8px;padding:10px 12px;"></div>'
+        + '<div id="plsymVars" style="display:flex;flex-direction:column;gap:6px;"></div>'
+        + '<div id="plsymObjList" style="flex:1;overflow-y:auto;font-size:12px;'
+        + 'background:#0d1826;border:1px solid #22364e;'
+        + 'border-radius:8px;padding:4px;"></div>'
         + '</div>'
         + '<div id="plsymCvBox" style="flex:1;position:relative;min-width:0;">'
         + '<canvas id="plsymCv" style="position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;"></canvas>'
-        + '<div style="position:absolute;bottom:8px;right:12px;font-size:11px;color:#5f7891;">滚轮缩放 · 拖拽平移 · 点击选中 · Esc 取消</div></div>';
+        + '<div id="plsymForms" style="position:absolute;left:8px;bottom:8px;width:220px;'
+        + 'max-height:45%;overflow-y:auto;font-size:13px;line-height:2.1;color:#dce9f5;'
+        + 'background:rgba(13,24,38,0.95);border:1px solid #22364e;'
+        + 'border-radius:10px;padding:10px 12px;z-index:330;"></div>'
+        + '<div id="plsymObjPanel" style="position:absolute;left:236px;bottom:8px;width:280px;'
+        + 'max-height:55%;overflow-y:auto;background:#12253a;border:1px solid #3a5570;'
+        + 'border-radius:10px;padding:10px 12px;z-index:340;display:none;font-size:13px;'
+        + 'line-height:1.9;box-shadow:0 4px 18px rgba(0,0,0,0.5);"></div>'
+        + '<div id="plsymHover" style="position:absolute;left:236px;bottom:8px;width:280px;'
+        + 'background:rgba(18,37,58,0.97);border:1px solid #3a5570;border-radius:10px;'
+        + 'padding:8px 12px;z-index:341;display:none;font-size:12px;line-height:1.8;'
+        + 'pointer-events:none;"></div>'
+        + '<div style="position:absolute;bottom:8px;right:12px;font-size:11px;color:#5f7891;">滚轮缩放 · 拖拽平移 · 点击选中 · Esc 取消</div></div>'
+        + '<button id="plsymX" title="关闭工具" style="position:absolute;top:10px;right:14px;'
+        + 'z-index:345;width:30px;height:30px;font-size:18px;line-height:1;color:#9fb4c9;'
+        + 'background:#12253a;border:1px solid #3a5570;border-radius:8px;cursor:pointer;">×</button>';
     document.body.appendChild(root);
     S.el = root;
     S.canvas = root.querySelector('#plsymCv');
@@ -754,6 +832,233 @@ function setStatus(t) {
     const e = document.getElementById('plsymStatus');
     if (e) e.textContent = t;
 }
+/* ---------- 对象列表(左下, 可滚动) + 设置面板(类安全模组) ---------- */
+function closeTool() {
+    try { S.el.remove(); S.el = null; } catch (e) {}
+}
+/* 对象短文本(列表行) */
+function objShort(o) {
+    if (o.kind === 'pt')
+        return escHtml(o.label) + '(' + numText(o.x) + ', ' + numText(o.y) + ')';
+    return escHtml(o.label) + ': ' + lineText(o.A, o.B, o.C);
+}
+/* 对象详情 HTML(点=坐标; 线=各种形式) */
+function objDetailHTML(o) {
+    if (o.kind === 'pt')
+        return '<div>x = ' + numHTML(o.x) + '</div>'
+            + '<div>y = ' + numHTML(o.y) + '</div>';
+    return lineForms(o).map(f => f.gray
+        ? '<div style="color:#4a5d72;">' + f.name + ': <span style="opacity:.85;">' + f.gray + '</span></div>'
+        : '<div>' + f.name + ': ' + f.html + '</div>').join('');
+}
+function refreshObjList() {
+    const box = document.getElementById('plsymObjList');
+    if (!box) return;
+    box.innerHTML = '';
+    const all = S.pts.concat(S.lines);
+    if (!all.length) {
+        const e = document.createElement('div');
+        e.style.cssText = 'padding:6px 8px;font-size:11px;color:#5f7891;';
+        e.textContent = '(暂无对象)';
+        box.appendChild(e);
+        return;
+    }
+    for (const o of all) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:5px 8px;'
+            + 'border-radius:6px;cursor:pointer;font-size:12px;'
+            + ((S.sel === o || S.modeSrc === o) ? 'background:#1d3550;' : '');
+        row.innerHTML = '<span style="width:8px;height:8px;border-radius:50%;flex:none;background:'
+            + o.color + '"></span>'
+            + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'
+            + objShort(o) + '</span>'
+            + '<button class="plRowCopy" title="复制表达式" style="flex:none;padding:0 4px;'
+            + 'background:none;border:none;color:#7d95ad;cursor:pointer;font-size:13px;">⧉</button>';
+        const cp = row.querySelector('button.plRowCopy');
+        if (cp) cp.onclick = (ev) => { ev.stopPropagation(); copyFormula(o); };
+        row.onclick = () => {
+            /* 模式激活: 行点第一对象 → 点第二对象执行(与画布点击同规则) */
+            if (S.mode) {
+                if (!S.modeSrc) {
+                    const need = S.mode === 'xint' ? 'ln'
+                        : (S.mode === 'sym' ? null : 'pt');
+                    if (need && o.kind !== need) {
+                        setStatus('✗ ' + modeNeedText(S.mode) + '(当前点的是' + kindText(o) + ')');
+                        return;
+                    }
+                    S.modeSrc = o; S.sel = null;
+                    setStatus(modeHint(S.mode, true));
+                    refreshForms(); refreshObjList(); drawAll();
+                    return;
+                }
+                if (S.modeSrc === o) return;
+                runMode(S.modeSrc, o);
+                return;
+            }
+            S.sel = o; S.modeSrc = null;
+            refreshForms(); refreshObjList(); drawAll();
+            openObjPanel(o);
+        };
+        row.onmouseenter = () => showHover(o, row);
+        row.onmouseleave = hideHover;
+        box.appendChild(row);
+    }
+}
+function openObjPanel(o) {
+    const panel = document.getElementById('plsymObjPanel');
+    if (!panel) return;
+    hideHover();
+    S._panelObj = o;
+    panel.innerHTML = '<div style="display:flex;align-items:center;'
+        + 'justify-content:space-between;margin-bottom:6px;">'
+        + '<b id="plsymPanelTitle" style="color:' + o.color + ';">'
+        + (o.kind === 'pt' ? '点 ' : '线 ') + escHtml(o.label) + '</b>'
+        + '<span id="plsymPanelX" style="cursor:pointer;color:#9fb4c9;'
+        + 'font-size:15px;padding:0 4px;">×</span></div>'
+        + '<div style="display:flex;gap:6px;align-items:center;margin:8px 0;'
+        + 'font-size:12px;color:#9fb4c9;flex-wrap:wrap;">'
+        + '<span>名</span><input id="plsymNameIn" value="' + escHtml(o.label) + '"'
+        + ' style="width:70px;padding:3px 6px;background:#0d1b2b;color:#e8f2fb;'
+        + 'border:1px solid #3a5570;border-radius:5px;font-size:12px;">'
+        + '<span>色</span><input id="plsymColorIn" type="color" value="' + o.color + '"'
+        + ' style="width:30px;height:22px;border:none;background:none;padding:0;cursor:pointer;">'
+        + '<span>粗细</span><input id="plsymWidthIn" type="range" min="0.5" max="6"'
+        + ' step="0.5" value="' + o.width + '" style="flex:1;min-width:40px;'
+        + 'accent-color:#4fc3f7;">'
+        + '<span id="plsymWidthVal" style="width:24px;text-align:right;">'
+        + o.width + '</span>'
+        + '</div>'
+        + objDetailHTML(o)
+        + '<div style="display:flex;gap:6px;margin-top:10px;">'
+        + '<button id="plsymCopyF" style="flex:1;padding:5px 0;background:#2c6e8f;color:#fff;'
+        + 'border:none;border-radius:6px;cursor:pointer;font-size:12px;">复制表达式</button>'
+        + '<button id="plsymDelObj" style="flex:1;padding:5px 0;background:#3a2328;color:#e89aa4;'
+        + 'border:1px solid #7a4450;border-radius:6px;cursor:pointer;font-size:12px;">删除</button>'
+        + '</div>';
+    panel.style.display = 'block';
+    const x = document.getElementById('plsymPanelX');
+    if (x) x.onclick = closeObjPanel;
+    const ni = document.getElementById('plsymNameIn');
+    if (ni) ni.oninput = () => {
+        const v = ni.value.trim();
+        if (!v) return;
+        o.label = v;
+        const t = document.getElementById('plsymPanelTitle');
+        if (t) t.textContent = (o.kind === 'pt' ? '点 ' : '线 ') + v;
+        refreshObjList(); drawAll();
+    };
+    const ci = document.getElementById('plsymColorIn');
+    if (ci) ci.oninput = () => {
+        o.color = ci.value;
+        const t = document.getElementById('plsymPanelTitle');
+        if (t) t.style.color = o.color;
+        refreshObjList(); drawAll();
+    };
+    const wi = document.getElementById('plsymWidthIn');
+    if (wi) wi.oninput = () => {
+        o.width = parseFloat(wi.value) || 1.5;
+        const wv = document.getElementById('plsymWidthVal');
+        if (wv) wv.textContent = wi.value;
+        drawAll();
+    };
+    const cp = document.getElementById('plsymCopyF');
+    if (cp) cp.onclick = () => copyFormula(o);
+    const di = document.getElementById('plsymDelObj');
+    if (di) di.onclick = () => removeObject(o);
+}
+function closeObjPanel() {
+    const panel = document.getElementById('plsymObjPanel');
+    if (panel) panel.style.display = 'none';
+}
+/* 悬浮快速查看(行 hover; 面板打开时不叠加; 固定画布左下形式区右侧) */
+function showHover(o, row) {
+    const box = document.getElementById('plsymHover');
+    const panel = document.getElementById('plsymObjPanel');
+    if (!box || (panel && panel.style.display !== 'none')) return;
+    box.innerHTML = '<div style="font-weight:700;color:' + o.color + ';"'
+        + 'margin-bottom:4px;">' + (o.kind === 'pt' ? '点 ' : '线 ') + o.label
+        + '</div>' + objDetailHTML(o);
+    box.style.display = 'block';
+}
+function hideHover() {
+    const box = document.getElementById('plsymHover');
+    if (box) box.style.display = 'none';
+}
+/* ---------- 复制 / 删除 / 小工具 ---------- */
+function escHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+/* 物体的表达式(复制用) */
+function objFormula(o) {
+    if (o.kind === 'pt')
+        return o.label + '(' + numText(o.x) + ', ' + numText(o.y) + ')';
+    return lineText(o.A, o.B, o.C);
+}
+function legacyCopy(s) {
+    try {
+        const t = document.createElement('textarea');
+        t.value = s;
+        t.style.cssText = 'position:fixed;opacity:0;';
+        document.body.appendChild(t);
+        t.select();
+        const okk = document.execCommand('copy');
+        t.remove();
+        return okk;
+    } catch (e) { return false; }
+}
+function copyText(s) {
+    if (navigator.clipboard && navigator.clipboard.writeText)
+        return navigator.clipboard.writeText(s).then(
+            () => true, () => legacyCopy(s));
+    return Promise.resolve(legacyCopy(s));
+}
+function copyFormula(o) {
+    copyText(objFormula(o)).then(okk => {
+        setStatus(okk ? '✓ 已复制: ' + objFormula(o) : '✗ 复制失败(浏览器限制)');
+    });
+}
+/* 删除物体(点/线), 清理选中/操作源/面板 */
+function removeObject(o) {
+    const i1 = S.pts.indexOf(o);
+    if (i1 >= 0) S.pts.splice(i1, 1);
+    const i2 = S.lines.indexOf(o);
+    if (i2 >= 0) S.lines.splice(i2, 1);
+    if (S.sel === o) S.sel = null;
+    if (S.modeSrc === o) S.modeSrc = null;
+    if (S._panelObj === o) S._panelObj = null;
+    closeObjPanel();
+    setStatus('已删除 ' + o.label);
+    refreshObjList();
+    refreshForms();
+    drawAll();
+}
+/* 字母滑条面板: 每个字母一行(名 + range + 当前值), 拖动即时重算重绘 */
+function refreshVarPanel() {
+    const box = document.getElementById('plsymVars');
+    if (!box) return;
+    box.innerHTML = '';
+    for (const name of Object.keys(S.vars)) {
+        const v = S.vars[name];
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:13px;';
+        row.innerHTML = '<i style="width:14px;color:#ffd54f;font-size:15px;">'
+            + name + '</i>'
+            + '<input type="range" min="' + v.min + '" max="' + v.max
+            + '" step="0.1" value="' + v.val
+            + '" style="flex:1;min-width:0;accent-color:#4fc3f7;">'
+            + '<span style="width:40px;text-align:right;color:#9fb4c9;"></span>';
+        const inp = row.querySelector('input');
+        const valEl = row.querySelector('span');
+        valEl.textContent = v.val;
+        inp.addEventListener('input', () => {
+            v.val = parseFloat(inp.value);
+            valEl.textContent = inp.value;
+            drawAll();
+        });
+        box.appendChild(row);
+    }
+}
 function wireTool(root) {
     const inp = root.querySelector('#plsymIn');
     const submit = () => {
@@ -763,12 +1068,13 @@ function wireTool(root) {
             if (/[xy]/i.test(src.replace(/sqrt/g, ''))) {
                 const L = parseLineInput(src);
                 const l = addLine(L.A, L.B, L.C);
-                setStatus('已加线 ' + l.label + ': ' + lineText(l.A, l.B, l.C));
+                setStatus(l._dup ? '线 ' + l.label + ' 已存在(完全重合), 不重复创建'
+                    : '已加线 ' + l.label + ': ' + lineText(l.A, l.B, l.C));
             } else {
                 const P = parsePointInput(src);
                 const p = addPoint(P.x, P.y);
-                setStatus('已加点 ' + p.label + '(' + numText(P.x) + ', '
-                    + numText(P.y) + ')');
+                setStatus(p._dup ? '点 ' + p.label + ' 已存在(坐标相同), 不重复创建'
+                    : '已加点 ' + p.label + '(' + numText(P.x) + ', ' + numText(P.y) + ')');
             }
             inp.value = '';
             S.sel = null;
@@ -802,7 +1108,27 @@ function wireTool(root) {
         };
     });
     root.querySelector('#plsymClear').onclick = () => { clearAll(); paintModes(); drawAll(); };
-    root.querySelector('#plsymClose').onclick = () => { try { S.el.remove(); S.el = null; } catch (e) {} };
+    root.querySelector('#plsymDel').onclick = () => {
+        if (!S.sel) { setStatus('✗ 先选中一个物体再删除'); return; }
+        removeObject(S.sel);
+    };
+    /* Delete 键删除选中物体(输入框内除外) */
+    document.addEventListener('keydown', ev => {
+        if (!S.el || ev.key !== 'Delete') return;
+        const t = ev.target;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+        if (S.sel) { ev.preventDefault(); removeObject(S.sel); }
+    });
+    root.querySelector('#plsymX').onclick = closeTool;
+    /* 点设置面板/对象列表之外 → 关闭面板 */
+    document.addEventListener('mousedown', ev => {
+        const panel = document.getElementById('plsymObjPanel');
+        if (!panel || panel.style.display === 'none') return;
+        if (panel.contains(ev.target)) return;
+        const list = document.getElementById('plsymObjList');
+        if (list && list.contains(ev.target)) return;
+        closeObjPanel();
+    });
     /* 画布交互 */
     let dragging = false, moved = false, sx = 0, sy = 0, sovX = 0, sovY = 0;
     const cv = S.canvas;
@@ -1006,11 +1332,12 @@ function drawPoint(p) {
     const hasVar = numHasVar(p.x) || numHasVar(p.y);
     const px = toSX(numApprox(p.x)), py = toSY(numApprox(p.y));
     const col = highlight(p);
+    const r = (p.width || 1.5) * 3;
     if (S.sel === p || S.modeSrc === p) {
-        ctx.beginPath(); ctx.arc(px, py, 8, 0, 7);
+        ctx.beginPath(); ctx.arc(px, py, r + 3.5, 0, 7);
         ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.stroke();
     }
-    ctx.beginPath(); ctx.arc(px, py, 4.5, 0, 7);
+    ctx.beginPath(); ctx.arc(px, py, r, 0, 7);
     ctx.fillStyle = col; ctx.fill();
     ctx.font = '12px "Segoe UI",sans-serif';
     const lab = p.label + '(';
@@ -1027,20 +1354,24 @@ function drawPoint(p) {
 function drawLine(l) {
     const ctx = S.ctx, W = S.canvas.clientWidth, H = S.canvas.clientHeight;
     const col = highlight(l);
-    /* 两端取屏幕外各 40px */
+    /* 位置走浮点近似(系数含字母时取滑条值); 精确值只在文本显示 */
+    const A = numApprox(l.A), B = numApprox(l.B), C = numApprox(l.C);
     let ax, ay, bx, by;
-    if (numIsZero(l.B)) {
-        const x = numApprox(l.C === numConst(0) ? RZ : l.C);
-        const xv = -numApprox(numDiv(l.C, l.A));
-        ax = bx = toSX(xv); ay = -40; by = H + 40;
+    if (Math.abs(B) < 1e-12) {
+        if (Math.abs(A) < 1e-12) {
+            ctx.font = '12px "Segoe UI",sans-serif';
+            ctx.fillStyle = col;
+            ctx.fillText(l.label + '(退化, 无法绘制)', W / 2 - 60, 20);
+            return;
+        }
+        ax = bx = toSX(-C / A); ay = -40; by = H + 40;
     } else {
-        const k = numApprox(numDiv(numNeg(l.A), l.B));
-        const b = numApprox(numDiv(numNeg(l.C), l.B));
+        const k = -A / B, b = -C / B;
         ax = -40; ay = toSY(k * toMX(-40) + b);
         bx = W + 40; by = toSY(k * toMX(W + 40) + b);
     }
     ctx.strokeStyle = col;
-    ctx.lineWidth = (S.sel === l || S.modeSrc === l) ? 2.5 : 1.5;
+    ctx.lineWidth = (l.width || 1.5) + ((S.sel === l || S.modeSrc === l) ? 1 : 0);
     ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
     /* 标签: 靠近屏幕中心处 */
     ctx.font = '12px "Segoe UI",sans-serif';
@@ -1118,39 +1449,45 @@ function runMode(a, b) {
                     : reflectPointAboutLine(a, b);
                 if (!p) throw new Error('对称中心计算失败(分母含字母/根号无法精确除)');
                 const np = addPoint(p.x, p.y);
-                msg = np.label + ' 是 ' + a.label + ' 关于' + kindText(b) + b.label + ' 的对称点';
+                msg = np._dup ? np.label + ' 与已有对象重合, 不重复创建'
+                    : np.label + ' 是 ' + a.label + ' 关于' + kindText(b) + b.label + ' 的对称点';
             } else {
                 const L = b.kind === 'pt'
                     ? reflectLineAboutPoint(a, b)
                     : reflectLineAboutLine(a, b);
                 if (!L) throw new Error('对称后直线无法精确表示');
                 const nl = addLine(L.A, L.B, L.C);
-                msg = nl.label + ' 是 ' + a.label + ' 关于' + kindText(b) + b.label + ' 的对称线';
+                msg = nl._dup ? nl.label + ' 与已有对象重合, 不重复创建'
+                    : nl.label + ' 是 ' + a.label + ' 关于' + kindText(b) + b.label + ' 的对称线';
             }
         } else if (S.mode === 'conn') {
             if (a.kind !== 'pt' || b.kind !== 'pt') throw new Error('连线需要两个点');
             if (numEq(a.x, b.x) && numEq(a.y, b.y)) throw new Error('两点重合');
             const L = lineThroughPoints(a, b);
             const nl = addLine(L.A, L.B, L.C);
-            msg = nl.label + ' 是 ' + a.label + b.label + ' 的连线';
+            msg = nl._dup ? nl.label + ' 与已有对象重合, 不重复创建'
+                : nl.label + ' 是 ' + a.label + b.label + ' 的连线';
         } else if (S.mode === 'xint') {
             if (a.kind !== 'ln' || b.kind !== 'ln') throw new Error('交点需要两条线');
             if (linesParallel(a, b)) throw new Error('两线平行(或重合), 无交点, 跳过');
             const P = intersectLines(a, b);
             if (!P) throw new Error('交点无法精确表示(分母含字母/根号)');
             const np = addPoint(P.x, P.y);
-            msg = np.label + ' 是 ' + a.label + ' 与 ' + b.label + ' 的交点';
+            msg = np._dup ? np.label + ' 与已有对象重合, 不重复创建'
+                : np.label + ' 是 ' + a.label + ' 与 ' + b.label + ' 的交点';
         } else if (S.mode === 'perp') {
             if (a.kind !== 'pt' || b.kind !== 'pt') throw new Error('中垂线需要两个点');
             const L = perpBisectorLine(a, b);
             if (!L) throw new Error('两点重合, 无法做中垂线');
             const nl = addLine(L.A, L.B, L.C);
-            msg = nl.label + ' 是 ' + a.label + b.label + ' 的中垂线';
+            msg = nl._dup ? nl.label + ' 与已有对象重合, 不重复创建'
+                : nl.label + ' 是 ' + a.label + b.label + ' 的中垂线';
         } else { S.mode = null; return; }
         S.mode = null; S.modeSrc = null; S.sel = null;
         paintModes();
         setStatus('✓ ' + msg);
         refreshForms();
+        refreshObjList();
         drawAll();
     } catch (e) {
         setStatus('✗ ' + e.message);
