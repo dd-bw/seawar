@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-111c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-112c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -3601,17 +3601,35 @@ if (typeof window !== 'undefined') {
       const q = new URLSearchParams(location.search);
       if (q.has('modreset')) {
         forced = [];   // 任意值均视为重置: 0 模组启动
-      } else if (q.has('modsonly')) {
-        /* 只保留合法目录名; 参数不合法(空/全非法字符)也按 0 模组启动 */
-        forced = (q.get('modsonly') || '').split(',')
+      } else if (q.has('modsonly') || q.has('modeonly')) {
+        /* modsonly=a,b: 只装指定模组(modeonly = 常见误拼别名)。
+         * 名字按清单校验: 未知名警告+忽略(不再静默);
+         * 空值/全未知 → 0 模组启动(逃生口)但显式 warn 列出可用名 */
+        const raw = (q.get('modsonly') || q.get('modeonly') || '');
+        const valid = (window.MODS_MANIFEST
+          && Array.isArray(window.MODS_MANIFEST.dirs))
+          ? window.MODS_MANIFEST.dirs : null;
+        const want = raw.split(',')
           .map(s => s.trim()).filter(s => /^[\w-]+$/.test(s));
+        if (valid) {
+          const bad = want.filter(s => !valid.includes(s));
+          if (bad.length)
+            console.warn('[mods] modsonly: 未知模组名 "'
+              + bad.join('", "') + '" 已忽略; 可用: ' + valid.join(', '));
+          forced = want.filter(s => valid.includes(s));
+        } else forced = want;
+        if (!raw.trim() || !forced.length)
+          console.warn('[mods] modsonly: 值里没有可用模组, 按 0 模组启动(逃生口);'
+            + ' 可用: ' + (valid ? valid.join(', ') : '(清单未加载)'));
       }
     } catch (e) {
       forced = [];   // URL 解析异常: 也按 0 模组启动
     }
     if (forced) console.log('[mods] 安全参数生效: 本次仅装载 '
-      + forced.length + ' 个模组');
+      + forced.length + ' 个模组'
+      + (forced.length ? ' = ' + forced.join(', ') : ''));
     await _modsBoot(forced);   // 模组装配(Core 补丁管线; 需补装时异步等待)
+    console.log('[mods] 实际装配: ' + (MODS.list.join(', ') || '(无)'));
     loadImgs(() => {
       window.game = new Game();
       /* 模组内容就绪: 移除启动遮罩, 放行界面(index.html 5s 兜底自移除) */
