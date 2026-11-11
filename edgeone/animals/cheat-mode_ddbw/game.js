@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-112c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-113c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -3602,7 +3602,7 @@ if (typeof window !== 'undefined') {
       if (q.has('modreset')) {
         forced = [];   // 任意值均视为重置: 0 模组启动
       } else if (q.has('modsonly') || q.has('modeonly')) {
-        /* modsonly=a,b: 只装指定模组(modeonly = 常见误拼别名)。
+        /* modsonly=a,b: 只装指定模组(正式名; modeonly = 保留的等价别名)。
          * 名字按清单校验: 未知名警告+忽略(不再静默);
          * 空值/全未知 → 0 模组启动(逃生口)但显式 warn 列出可用名 */
         const raw = (q.get('modsonly') || q.get('modeonly') || '');
