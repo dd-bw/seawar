@@ -19,7 +19,8 @@
   Esc 返回；应用成功立即生效（不刷新页面）；
 - **URL 安全参数**（只影响本次装配，不改已保存的启用清单）：
   `?modreset` ＝ 0 模组启动（模组出错卡死时的逃生口）；
-  `?modsonly=a,b` ＝ 只装指定模组（排查问题用；参数非法也按 0 模组启动）。
+  `?modsonly=a,b` ＝ 只装指定模组（排查问题用；未知名警告后忽略，
+  空值按 0 模组启动并警告列出可用名；`?modeonly=a,b` 为等价别名）。
 
 详细模组开发文档见 `animals/mods/mod_example/README.md`（v2 完整接口）、
 `tools/moddev.md`（Python 工具链）。
