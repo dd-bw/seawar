@@ -29,6 +29,65 @@ function gcd(a, b) {
     while (b) { const t = a % b; a = b; b = t; }
     return a;
 }
+/* ==================== 0b. 复数与初等函数 ====================
+ * 复数用 [re, im] 二元数组; NaN 按分量传播。
+ * Γ(z): Lanczos(g=7, n=9) + 反射公式 Γ(z)Γ(1−z)=π/sin(πz);
+ * 阶乘 n! = Γ(n+1) —— 复数域直接成立。 */
+const LANCZ = [676.5203681218851, -1259.1392167224028, 771.32342877765313,
+    -176.61502916214059, 12.507343278686905, -0.13857109526572012,
+    9.9843695780195716e-6, 1.5056327351493116e-7];
+/* 函数名整词(须带括号调用); 未列出的多字母串按旧语义拆单字母 */
+const FUNCS = { sin: 1, cos: 1, tan: 1, sinh: 1, cosh: 1, tanh: 1,
+    exp: 1, ln: 1, log: 1, abs: 1, arg: 1, re: 1, im: 1, conj: 1,
+    floor: 1, ceil: 1 };
+function cAdd(a, b) { return [a[0] + b[0], a[1] + b[1]]; }
+function cSub(a, b) { return [a[0] - b[0], a[1] - b[1]]; }
+function cMul(a, b) { return [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]; }
+function cScale(a, k) { return [a[0] * k, a[1] * k]; }
+function cDiv(a, b) {
+    const d = b[0] * b[0] + b[1] * b[1];
+    if (!isFinite(d) || d === 0) return [NaN, NaN];
+    return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d];
+}
+function cAbs(a) { return Math.hypot(a[0], a[1]); }
+function cArg(a) { return Math.atan2(a[1], a[0]); }
+function cExp(a) {
+    const r = Math.exp(a[0]);
+    return [r * Math.cos(a[1]), r * Math.sin(a[1])];
+}
+function cLog(a) { return [Math.log(cAbs(a)), cArg(a)]; }   // 主值分支
+function cPow(a, b) {
+    if (a[0] === 0 && a[1] === 0)
+        return (b[0] === 0 && b[1] === 0) ? [1, 0] : [0, 0];
+    const l = cLog(a);
+    return cExp([l[0] * b[0] - l[1] * b[1], l[0] * b[1] + l[1] * b[0]]);
+}
+function cSqrt(a) { return cPow(a, [0.5, 0]); }
+function cSin(a) { return [Math.sin(a[0]) * Math.cosh(a[1]), Math.cos(a[0]) * Math.sinh(a[1])]; }
+function cCos(a) { return [Math.cos(a[0]) * Math.cosh(a[1]), -Math.sin(a[0]) * Math.sinh(a[1])]; }
+function cTan(a) { return cDiv(cSin(a), cCos(a)); }
+function cSinh(a) { return [Math.sinh(a[0]) * Math.cos(a[1]), Math.cosh(a[0]) * Math.sin(a[1])]; }
+function cCosh(a) { return [Math.cosh(a[0]) * Math.cos(a[1]), Math.sinh(a[0]) * Math.sin(a[1])]; }
+function cTanh(a) { return cDiv(cSinh(a), cCosh(a)); }
+function cConj(a) { return [a[0], -a[1]]; }
+function cGamma(a) {
+    if (!(isFinite(a[0]) && isFinite(a[1]))) return [NaN, NaN];
+    if (a[0] < 0.5) {
+        /* 反射公式: Γ(z) = π / (sin(πz)·Γ(1−z)) */
+        const den = cMul(cSin(cScale(a, Math.PI)), cGamma(cSub([1, 0], a)));
+        return cDiv([Math.PI, 0], den);
+    }
+    const z = cSub(a, [1, 0]);
+    let x = [0.99999999999980993, 0];
+    for (let i = 0; i < 8; i++)
+        x = cAdd(x, cDiv([LANCZ[i], 0], cAdd(z, [i + 1, 0])));
+    const t = cAdd(z, [7.5, 0]);
+    /* √(2π) · t^(z+0.5) · e^(−t) · x */
+    const l = cLog(t);
+    return cScale(cMul(cExp(cSub(cMul(cAdd(z, [0.5, 0]), l), t)), x),
+        Math.sqrt(2 * Math.PI));
+}
+function cFact(a) { return cGamma(cAdd(a, [1, 0])); }
 function R(n, d) {   // 有理数构造(自动约分, 分母恒正)
     if (typeof n !== 'bigint') n = BigInt(n);
     if (typeof d !== 'bigint') d = BigInt(d);
@@ -47,8 +106,36 @@ function rSub(a, b) { return R(a.n * b.d - b.n * a.d, a.d * b.d); }
 function rMul(a, b) { return R(a.n * b.n, a.d * b.d); }
 function rDiv(a, b) { return R(a.n * b.d, a.d * b.n); }
 function rNeg(a) { return R(-a.n, a.d); }
-/* 有理数 → 竖式分数 HTML / 纯文本 */
+/* 有理数 → 竖式分数 HTML / 纯文本(小数模式: 精确小数或 6 位有效) */
+function decText(x) {
+    let d = x.d, term = true;
+    while (d > 1n) {
+        if (d % 2n === 0n) d /= 2n;
+        else if (d % 5n === 0n) d /= 5n;
+        else { term = false; break; }
+    }
+    if (term) {
+        const neg = x.n < 0n;
+        const n = neg ? -x.n : x.n;
+        const ip = n / x.d, rem = n % x.d;
+        let s = ip.toString();
+        if (rem) {
+            let frac = '', r = rem, guard = 20;
+            while (r && guard--) {
+                r *= 10n;
+                frac += (r / x.d).toString();
+                r %= x.d;
+            }
+            s += '.' + frac;
+        }
+        return (neg ? '-' : '') + s;
+    }
+    const v = Number(x.n) / Number(x.d);
+    const r = Number(v.toPrecision(6));
+    return String(Object.is(r, -0) ? 0 : r);
+}
 function rHTML(x) {
+    if (S && !S.frac) return decText(x);
     if (x.d === 1n) return x.n.toString();
     let s = '';
     if (x.n < 0n) { s += '−'; x = R(-x.n, x.d); }
@@ -56,6 +143,7 @@ function rHTML(x) {
         '</span><span>' + x.d.toString() + '</span></span>';
 }
 function rText(x) {
+    if (S && !S.frac) return decText(x);
     if (x.d === 1n) return x.n.toString();
     return (x.n < 0n ? '-' : '') + (x.n < 0n ? -x.n : x.n) + '/' + x.d;
 }
@@ -180,13 +268,29 @@ function numApprox(n) {
     for (const k of Object.keys(n.s))
         x += Number(n.s[k].n) / Number(n.s[k].d) * Math.sqrt(Number(k));
     for (const k of Object.keys(n.v)) {
-        const sv = S && S.vars && S.vars[k.replace(/\^2$/, '')];
-        x += Number(n.v[k].n) / Number(n.v[k].d) * (sv ? sv.val : 0);
+        const base = k.replace(/\^2$/, '');
+        let val = 1;
+        for (const ch of base) {
+            if (ch === 'π') val *= Math.PI;
+            else if (ch === 'e') val *= Math.E;
+            else {
+                const sv = S && S.vars && S.vars[ch];
+                val *= sv ? sv.val : 0;
+            }
+        }
+        if (/\^2$/.test(k)) val *= val;
+        x += Number(n.v[k].n) / Number(n.v[k].d) * val;
     }
     return x;
 }
-/* 是否有字母项(字母点画在可定位处时打 "?" 标记) */
-function numHasVar(n) { return Object.keys(n.v).length > 0; }
+/* 是否有字母项(字母点画在可定位处时打 "?" 标记);
+ * π/e 是常数符号, 不算未知变量 */
+function numHasVar(n) {
+    return Object.keys(n.v).some(k => {
+        const base = k.replace(/\^2$/, '');
+        return base.split('').some(ch => ch !== 'π' && ch !== 'e');
+    });
+}
 /* 数值 → HTML(竖式分数 .pl-frac; 根号 √k; 字母斜体)
  * 顺序: 有理部分 + 根号项(按 k) + 字母项(按名) */
 function numHTML(n) {
@@ -289,6 +393,13 @@ function coefSign(s) {
  * 词法: 整数/小数(→分数) 单字母 √k sqrt(k) ( ) + - * / = 逗号
  * 返回 Form = {x: Num, y: Num, c: Num} (x,y 的系数 + 常数项)
  */
+/* 输入归一化: Unicode 减号/全角运算符/上标 → ASCII(粘贴外部式子也能解) */
+function normalizeInput(s) {
+    return s.replace(/−/g, '-').replace(/－/g, '-').replace(/＋/g, '+')
+        .replace(/×/g, '*').replace(/÷/g, '/').replace(/＝/g, '=')
+        .replace(/，/g, ',').replace(/（/g, '(').replace(/）/g, ')')
+        .replace(/²/g, '^2').replace(/³/g, '^3').replace(/∕/g, '/');
+}
 function tokenize(src) {
     const toks = [];
     let i = 0;
@@ -302,11 +413,24 @@ function tokenize(src) {
             i = j; continue;
         }
         if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
-            toks.push({ t: 'id', v: ch.toLowerCase() });
-            i++; continue;
+            /* 词法: 已知函数/常数为整词, 未知串拆回单字母(ab = a·b 旧语义) */
+            let j = i, w = '';
+            while (j < src.length && ((src[j] >= 'a' && src[j] <= 'z')
+                || (src[j] >= 'A' && src[j] <= 'Z'))) {
+                w += src[j].toLowerCase(); j++;
+            }
+            if (w === 'sqrt') toks.push({ t: 'sqrt' });
+            else if (w === 'pi') toks.push({ t: 'id', v: 'pi' });
+            else if (w === 'gamma') toks.push({ t: 'fn', v: 'gamma' });
+            else if (FUNCS[w]) toks.push({ t: 'fn', v: w });
+            else if (w.length > 1) { for (const c of w) toks.push({ t: 'id', v: c }); }
+            else toks.push({ t: 'id', v: w });
+            i = j; continue;
         }
         if (ch === '√') { toks.push({ t: 'sqrt' }); i++; continue; }
-        if ('+-*/=,()'.indexOf(ch) >= 0) { toks.push({ t: ch }); i++; continue; }
+        if (ch === 'Γ') { toks.push({ t: 'fn', v: 'gamma' }); i++; continue; }
+        if (ch === 'π') { toks.push({ t: 'id', v: 'pi' }); i++; continue; }
+        if ('+-*/=,()^!'.indexOf(ch) >= 0) { toks.push({ t: ch }); i++; continue; }
         throw new Error('无法识别的字符: ' + ch);
     }
     return toks;
@@ -335,32 +459,48 @@ function parseForm(toks) {
         return f;
     }
     function parseTerm() {
-        let f = parseFactor();
+        let f = parsePow();
         while (true) {
             const p = peek();
             if (p && (p.t === '*' || p.t === '/')) {
                 const op = next().t;
-                const t2 = parseFactor();
+                const t2 = parsePow();
                 if (op === '*') f = formMul(f, t2);
                 else f = formDiv(f, t2);
                 if (!f) return null;
             } else if (p && (p.t === 'num' || p.t === 'id' || p.t === 'sqrt' || p.t === '(')) {
                 /* 隐式乘法: 2x, x(1+y), 2√3 */
-                const t2 = parseFactor();
+                const t2 = parsePow();
                 f = formMul(f, t2);
                 if (!f) return null;
             } else break;
         }
         return f;
     }
-    function parseFactor() {
+    function parsePow() {
+        const b = parseUnary();
+        if (!b) return null;
+        if (peek() && peek().t === '^') {
+            next();
+            const e = parsePow();   // 右结合
+            if (!e) return null;
+            return formPow(b, e);
+        }
+        return b;
+    }
+    function parseUnary() {
         const p = peek();
         if (!p) return null;
         if (p.t === '+' || p.t === '-') {
             next();
-            const f = parseFactor();
+            const f = parseUnary();
             return p.t === '-' ? formNeg(f) : f;
         }
+        return parseFactor();
+    }
+    function parseFactor() {
+        const p = peek();
+        if (!p) return null;
         if (p.t === '(') {
             next();
             const f = parseExpr();
@@ -370,7 +510,7 @@ function parseForm(toks) {
         }
         if (p.t === 'sqrt') {
             next();
-            /* √ 后跟原子: 数字或 (表达式) */
+            /* √ 后跟数字或 (任意常数表达式), 统一精确开方 */
             const q = peek();
             if (!q) return null;
             if (q.t === '(') {
@@ -378,17 +518,14 @@ function parseForm(toks) {
                 const inner = parseExpr();
                 if (!peek() || peek().t !== ')') return null;
                 next();
-                if (!inner || !numIsZero(inner.x) || !numIsZero(inner.y))
-                    return null;   // 开方内只允许有理数
-                const r = inner.c;
-                if (!rIsInt(r) || rSign(r) < 0) return null;   // 只开正整数
-                return sqrtNum(r.n);
+                return formSqrt(inner);
             }
             if (q.t === 'num') {
                 next();
                 const r = numToR(q.v);
-                if (!rIsInt(r) || rSign(r) <= 0) return null;
-                return sqrtNum(r.n);
+                if (rSign(r) < 0) return null;
+                return formSqrt({ x: numZero(), y: numZero(),
+                    c: { r, s: {}, v: {} } });
             }
             return null;
         }
@@ -400,6 +537,10 @@ function parseForm(toks) {
             next();
             if (p.v === 'x') return { x: numConst(1), y: numZero(), c: numZero() };
             if (p.v === 'y') return { x: numZero(), y: numConst(1), c: numZero() };
+            if (p.v === 'e') return { x: numZero(), y: numZero(),
+                c: { r: R(0n, 1n), s: {}, v: { 'e': R(1n, 1n) } } };
+            if (p.v === 'pi') return { x: numZero(), y: numZero(),
+                c: { r: R(0n, 1n), s: {}, v: { 'π': R(1n, 1n) } } };
             return { x: numZero(), y: numZero(),
                 c: { r: R(0n, 1n), s: {}, v: { [p.v]: R(1n, 1n) } } };
         }
@@ -408,6 +549,59 @@ function parseForm(toks) {
     const f = parseExpr();
     if (!f || pos !== toks.length) return null;
     return f;
+}
+/* 常数开方: √(p/q) = √(p·q)/q (p,q>0 BigInt); 字母/根号嵌套不支持 */
+function formSqrt(f) {
+    if (!f || !numIsZero(f.x) || !numIsZero(f.y)) return null;
+    const c = f.c;
+    if (Object.keys(c.s).length ||
+        Object.keys(c.v).some(k => !rIsZero(c.v[k]))) return null;
+    const p = c.r.n, q = c.r.d;
+    if (rSign(c.r) < 0) return null;
+    if (p === 0n) return { x: numZero(), y: numZero(), c: numZero() };
+    const pq = Number(p * q);
+    if (!Number.isSafeInteger(pq)) return null;
+    const [cf, sf] = canonSqrt(pq);
+    const coef = R(BigInt(cf), q);
+    if (sf === 1) return { x: numZero(), y: numZero(), c: { r: coef, s: {}, v: {} } };
+    return { x: numZero(), y: numZero(),
+        c: { r: R(0n, 1n), s: { [sf]: coef }, v: {} } };
+}
+/* 常数幂: 整数指数直接乘(|n|≤8); 半指数 n/2 → √(b^n); 其余不支持 */
+function formPow(b, e) {
+    if (!b || !e || !numIsZero(e.x) || !numIsZero(e.y)) return null;
+    if (!numIsZero(b.x) || !numIsZero(b.y)) return null;   // 底须常数式
+    const c = e.c;
+    if (Object.keys(c.s).length ||
+        Object.keys(c.v).some(k => !rIsZero(c.v[k]))) return null;
+    const p = c.r.n, q = c.r.d;
+    const ipow = (base, n) => {
+        let acc = base;
+        for (let i = 1; i < n; i++) {
+            acc = formMul(acc, base);
+            if (!acc) return null;
+        }
+        return acc;
+    };
+    if (q === 1n) {
+        const n = Number(p);
+        if (!Number.isFinite(n) || Math.abs(n) > 8) return null;
+        if (n === 0) return { x: numZero(), y: numZero(), c: numConst(1) };
+        const acc = ipow(b, Math.abs(n));
+        if (!acc) return null;
+        return n < 0
+            ? formDiv({ x: numZero(), y: numZero(), c: numConst(1) }, acc)
+            : acc;
+    }
+    if (q === 2n) {
+        const n = Number(p);
+        if (!Number.isFinite(n) || n < 0 || n > 8) return null;
+        const acc = n === 0
+            ? { x: numZero(), y: numZero(), c: numConst(1) } : ipow(b, n);
+        if (!acc) return null;
+        return formSqrt(acc);
+    }
+    return null;
 }
 function formAdd(a, b) {
     if (!a || !b) return null;
@@ -508,6 +702,199 @@ function parseLineInput(src) {
     if (numIsZero(eqParts.x) && numIsZero(eqParts.y))
         throw new Error('不是直线方程(须含 x 或 y)');
     return { A: eqParts.x, B: eqParts.y, C: eqParts.c };
+}
+
+/* ==================== 2b. 通用方程解析(复数域) ====================
+ * 文法与点/线相同, 另支持: ^ 幂(右结合)、后缀阶乘 !、初等函数
+ * sin/cos/tan/sinh/cosh/tanh/exp/ln/log/sqrt/abs/arg/re/im/conj、
+ * Γ(gamma)、常数 π(pi)/e、虚数单位 i、复变量 z=x+iy。
+ * 求值闭包统一为复数: f(x, y, V) → [re, im] (V=滑条当前值)。
+ * 实数模式画 {re=0}; 复数模式画零集 {re=0} ∩ {im=0}。
+ * 返回 { f, vars:[字母], src, fkey } 或 null(无法解析) */
+function parseCurveInput(src) {
+    src = src.trim();
+    if (src.indexOf('=') < 0) return null;
+    let toks;
+    try { toks = tokenize(src); } catch (e) { return null; }
+    let pos = 0;
+    const peek = () => toks[pos];
+    const next = () => toks[pos++];
+    const vars = new Set();
+    let hasXY = false;
+    let zUsed = false, xyUsed = false, nonAnalytic = false;
+    function applyFn(name, inner) {
+        const M = { sin: cSin, cos: cCos, tan: cTan, sinh: cSinh,
+            cosh: cCosh, tanh: cTanh, exp: cExp, sqrt: cSqrt,
+            ln: cLog, log: cLog, gamma: cGamma };
+        if (name === 'abs') {
+            nonAnalytic = true;
+            return (x, y, V) => { const v = inner(x, y, V); return [cAbs(v), 0]; };
+        }
+        if (name === 'arg') {
+            nonAnalytic = true;
+            return (x, y, V) => { const v = inner(x, y, V); return [cArg(v), 0]; };
+        }
+        if (name === 're') {
+            nonAnalytic = true;
+            return (x, y, V) => [inner(x, y, V)[0], 0];
+        }
+        if (name === 'im') {
+            nonAnalytic = true;
+            return (x, y, V) => [inner(x, y, V)[1], 0];
+        }
+        if (name === 'conj') {
+            nonAnalytic = true;
+            return (x, y, V) => cConj(inner(x, y, V));
+        }
+        if (name === 'floor' || name === 'ceil') {
+            nonAnalytic = true;
+            const g = Math[name];
+            /* 只对实数有定义; 虚部非 0 → NaN(同除 0 不管) */
+            return (x, y, V) => {
+                const v = inner(x, y, V);
+                if (!isFinite(v[0]) || !isFinite(v[1]) || v[1] !== 0)
+                    return [NaN, NaN];
+                return [g(v[0]), 0];
+            };
+        }
+        const f = M[name];
+        if (!f) return null;
+        return (x, y, V) => f(inner(x, y, V));
+    }
+    function parseExpr() {
+        let f = parseTerm();
+        if (!f) return null;
+        while (peek() && (peek().t === '+' || peek().t === '-')) {
+            const op = next().t;
+            const t2 = parseTerm();
+            if (!t2) return null;
+            const l = f, r = t2;
+            f = op === '+' ? (x, y, V) => cAdd(l(x, y, V), r(x, y, V))
+                : (x, y, V) => cSub(l(x, y, V), r(x, y, V));
+        }
+        return f;
+    }
+    function parseTerm() {
+        let f = parsePow();
+        if (!f) return null;
+        while (true) {
+            const p = peek();
+            if (p && (p.t === '*' || p.t === '/')) {
+                const op = next().t;
+                const t2 = parsePow();
+                if (!t2) return null;
+                const l = f, r = t2;
+                f = op === '*' ? (x, y, V) => cMul(l(x, y, V), r(x, y, V))
+                    : (x, y, V) => cDiv(l(x, y, V), r(x, y, V));
+            } else if (p && (p.t === 'num' || p.t === 'id' || p.t === 'sqrt'
+                || p.t === 'fn' || p.t === '(')) {
+                /* 隐式乘法: 2x, 3(x+1), 2sin(x) */
+                const t2 = parsePow();
+                if (!t2) return null;
+                const l = f, r = t2;
+                f = (x, y, V) => cMul(l(x, y, V), r(x, y, V));
+            } else break;
+        }
+        return f;
+    }
+    function parsePow() {
+        const b = parseUnary();
+        if (!b) return null;
+        if (peek() && peek().t === '^') {
+            next();
+            const e = parsePow();   // 右结合: 2^3^2 = 2^9
+            if (!e) return null;
+            return (x, y, V) => cPow(b(x, y, V), e(x, y, V));
+        }
+        return b;
+    }
+    function parseUnary() {
+        const p = peek();
+        if (p && (p.t === '+' || p.t === '-')) {
+            next();
+            const f = parseUnary();
+            if (!f) return null;
+            return p.t === '-' ? (x, y, V) => cScale(f(x, y, V), -1) : f;
+        }
+        return parsePostfix();
+    }
+    function parsePostfix() {
+        let f = parseAtom();
+        if (!f) return null;
+        while (peek() && peek().t === '!') {
+            next();
+            const g = f;
+            f = (x, y, V) => cFact(g(x, y, V));
+        }
+        return f;
+    }
+    function parseAtom() {
+        const p = peek();
+        if (!p) return null;
+        if (p.t === 'fn') {
+            next();
+            if (!peek() || peek().t !== '(') return null;
+            next();
+            const inner = parseExpr();
+            if (!peek() || peek().t !== ')') return null;
+            next();
+            return applyFn(p.v, inner);
+        }
+        if (p.t === 'sqrt') {
+            next();
+            const q = peek();
+            if (q && q.t === '(') {
+                next();
+                const inner = parseExpr();
+                if (!peek() || peek().t !== ')') return null;
+                next();
+                return (x, y, V) => cSqrt(inner(x, y, V));
+            }
+            if (q && q.t === 'num') {
+                next();
+                const k = parseFloat(q.v);
+                return (x, y, V) => [Math.sqrt(k), 0];
+            }
+            return null;
+        }
+        if (p.t === '(') {
+            next();
+            const f = parseExpr();
+            if (!peek() || peek().t !== ')') return null;
+            next();
+            return f;
+        }
+        if (p.t === 'num') {
+            next();
+            const k = parseFloat(p.v);
+            return (x, y, V) => [k, 0];
+        }
+        if (p.t === 'id') {
+            next();
+            if (p.v === 'x') { hasXY = true; xyUsed = true; return (x, y, V) => [x, 0]; }
+            if (p.v === 'y') { hasXY = true; xyUsed = true; return (x, y, V) => [y, 0]; }
+            if (p.v === 'z') { hasXY = true; zUsed = true; return (x, y, V) => [x, y]; }
+            if (p.v === 'i') return (x, y, V) => [0, 1];
+            if (p.v === 'e') return (x, y, V) => [Math.E, 0];
+            if (p.v === 'pi') return (x, y, V) => [Math.PI, 0];
+            vars.add(p.v);
+            return (x, y, V) => [(V && V[p.v]) || 0, 0];
+        }
+        return null;
+    }
+    const lhs = parseExpr();
+    if (!lhs || !peek() || peek().t !== '=') return null;
+    next();
+    const rhs = parseExpr();
+    if (!rhs || pos !== toks.length || !hasXY) return null;
+    /* 规范化去重键: 去空白小写, 等号两侧交换取字典序小者 */
+    const norm = s => s.replace(/\s+/g, '').toLowerCase();
+    const eq = src.indexOf('=');
+    const k1 = norm(src.slice(0, eq)) + '=' + norm(src.slice(eq + 1));
+    const k2 = norm(src.slice(eq + 1)) + '=' + norm(src.slice(0, eq));
+    return { f: (x, y, V) => cSub(lhs(x, y, V), rhs(x, y, V)),
+        vars: [...vars], src, fkey: k1 < k2 ? k1 : k2,
+        zOnly: zUsed && !xyUsed && !nonAnalytic };
 }
 
 /* ==================== 3. 几何(全精确) ==================== */
@@ -680,12 +1067,14 @@ function rNeg2(n) {
 
 /* ==================== 4. 状态与对象 ==================== */
 const S = {
-    pts: [], lines: [],          // 对象: {kind:'pt'|'ln', id, label, color, ...}
+    pts: [], lines: [], cvs: [],   // 对象: {kind:'pt'|'ln'|'cv', id, label, color, ...}
     sel: null,                   // 当前选中对象
     mode: null,                  // 'sym'|'conn'|'xint'|'perp'
     modeSrc: null,               // 模式已选第一个对象
-    ptSeq: 0, lnSeq: 0,
+    ptSeq: 0, lnSeq: 0, cvSeq: 0,
     vars: {},                    // 字母 → {val, min, max}(滑条运行时取值)
+    cmplx: false,                // false=实数(直角坐标) true=复数(复平面)
+    frac: true,                  // true=分数显示 false=小数显示(非整数有理数)
     view: { ox: 0, oy: 0, scale: 48 },   // 视图: 原点屏幕偏移 + 每单位像素
     el: null, canvas: null, ctx: null,
 };
@@ -704,14 +1093,34 @@ function collectVarNames(nums) {
     }
     return out;
 }
-/* 新字母 → 建滑条(默认 1, 范围 -10..10) */
-function registerVars(nums) {
-    for (const name of collectVarNames(nums)) {
+/* 新字母 → 建滑条(默认 1, 范围 -10..10); π/e 为常数符号不建 */
+function registerVarNames(names) {
+    let added = false;
+    for (const name of names) {
+        if (name === 'π' || name === 'e') continue;
         if (!S.vars[name]) {
             S.vars[name] = { val: 1, min: -10, max: 10 };
+            added = true;
         }
     }
-    if (Object.keys(S.vars).length) refreshVarPanel();
+    if (added && Object.keys(S.vars).length) refreshVarPanel();
+}
+function registerVars(nums) {
+    registerVarNames(collectVarNames(nums));
+}
+/* 清理已无任何对象使用的滑条(删除物体后调用) */
+function pruneVars() {
+    const used = new Set();
+    for (const p of S.pts)
+        for (const n of collectVarNames([p.x, p.y])) used.add(n);
+    for (const l of S.lines)
+        for (const n of collectVarNames([l.A, l.B, l.C])) used.add(n);
+    for (const c of S.cvs)
+        for (const n of (c.vars || [])) used.add(n);
+    let removed = false;
+    for (const k of Object.keys(S.vars))
+        if (!used.has(k)) { delete S.vars[k]; removed = true; }
+    if (removed) refreshVarPanel();
 }
 function nextPtLabel() {
     S.ptSeq++;
@@ -747,8 +1156,63 @@ function sameLine(l1, l2) {
         && numEq(numMul(l1.A, l2.C), numMul(l2.A, l1.C))
         && numEq(numMul(l1.B, l2.C), numMul(l2.B, l1.C));
 }
+function nextCvLabel() { S.cvSeq++; return 'C' + S.cvSeq; }
+/* 滑条当前值映射(曲线求值用) */
+function curVars() {
+    const V = {};
+    for (const k in S.vars) V[k] = S.vars[k].val;
+    return V;
+}
+/* 曲线求值闭包(复数, 异常/非有限 → NaN 分量) */
+function curveFn(c) {
+    return (x, y) => {
+        try {
+            const v = c.f(x, y, curVars());
+            return [isFinite(v[0]) ? v[0] : NaN, isFinite(v[1]) ? v[1] : NaN];
+        } catch (e) { return [NaN, NaN]; }
+    };
+}
+function addCurve(c) {
+    const dup = S.cvs.find(v => v.fkey === c.fkey);
+    if (dup) { dup._dup = true; return dup; }
+    const v = { kind: 'cv', id: 'cv' + S.cvSeq, label: nextCvLabel(),
+        src: c.src, f: c.f, fkey: c.fkey, vars: c.vars.slice(),
+        zOnly: !!c.zOnly,
+        color: PALETTE[(S.cvs.length + 6) % PALETTE.length], width: 1.5 };
+    S.cvs.push(v);
+    registerVarNames(c.vars);
+    refreshObjList();
+    return v;
+}
+/* 曲线关于点/线对称 —— 直接复合现成对称公式, 不做数值求解:
+ * 点(a,b): (x,y) → (2a−x, 2b−y), 新方程 f(2a−x, 2b−y)=0
+ * 线 Ax+By+C=0: 对称映射 x'=x−2A·d, y'=y−2B·d,
+ *   其中 d=(Ax+By+C)/(A²+B²) → 新方程 f(x', y')=0 */
+function reflectCurve(c, center) {
+    if (center.kind === 'pt') {
+        const ax = numApprox(center.x), ay = numApprox(center.y);
+        if (!isFinite(ax) || !isFinite(ay)) return null;
+        return { src: c.src + ' 关于点' + center.label + ' 的对称像',
+            vars: c.vars.slice(),
+            fkey: 'sym|pt|' + center.label + '|' + c.fkey,
+            f: (x, y, V) => c.f(2 * ax - x, 2 * ay - y, V) };
+    }
+    if (center.kind !== 'ln') return null;
+    const A = numApprox(center.A), B = numApprox(center.B), C = numApprox(center.C);
+    if (!isFinite(A) || !isFinite(B) || !isFinite(C) || (A === 0 && B === 0))
+        return null;
+    const den = A * A + B * B;
+    return { src: c.src + ' 关于线' + center.label + ' 的对称像',
+        vars: c.vars.slice(),
+        fkey: 'sym|ln|' + center.label + '|' + c.fkey,
+        f: (x, y, V) => {
+            const t = (A * x + B * y + C) / den;
+            return c.f(x - 2 * A * t, y - 2 * B * t, V);
+        } };
+}
 function clearAll() {
-    S.pts = []; S.lines = []; S.ptSeq = 0; S.lnSeq = 0;
+    S.pts = []; S.lines = []; S.cvs = [];
+    S.ptSeq = 0; S.lnSeq = 0; S.cvSeq = 0;
     S.sel = null; S.mode = null; S.modeSrc = null;
     S.vars = {};
     setStatus('已清空');
@@ -780,7 +1244,7 @@ function buildTool() {
         + '<div style="display:flex;gap:6px;align-items:center;">'
         + '<input id="plsymIn" style="flex:1;min-width:0;padding:7px 9px;'
         + 'background:#0d1b2b;color:#e8f2fb;border:1px solid #3a5570;'
-        + 'border-radius:6px;font-size:14px;" placeholder="1,2 或 y=x+1">'
+        + 'border-radius:6px;font-size:14px;" placeholder="1,2 / y=x+1 / x^2+y^2=25">'
         + '<button id="plsymSubmit" style="padding:7px 14px;background:#2c6e8f;'
         + 'color:#fff;border:none;border-radius:6px;cursor:pointer;'
         + 'font-size:14px;">提交</button></div>'
@@ -788,6 +1252,8 @@ function buildTool() {
         + '点: 1,2 / (1,2) / 1/2,√3 / a,b<br>线: y=x+1 / 2x-y=3 / x/2+y/3=1<br>'
         + '小数自动转分数; 支持 √k 与单字母<br>'
         + '字母自动创建滑条, 拖动即时更新图形<br>'
+        + '支持初等函数 sin/cos/tan/exp/ln/abs/Γ(gamma) 与阶乘 n!, '
+        + '如 y=5!/x、y=Γ(x)、z^2=1(复数模式)<br>'
         + '点选中后按 对称/连线/交点/中垂, 或按住 Shift 直接点第二个对象</div>'
         + '<div style="display:flex;gap:6px;flex-wrap:wrap;">'
         + '<button class="plMode" data-m="sym" style="padding:6px 10px;background:#12253a;color:#8fc7ff;border:1px solid #3a5570;border-radius:6px;cursor:pointer;">对称</button>'
@@ -795,7 +1261,9 @@ function buildTool() {
         + '<button class="plMode" data-m="xint" style="padding:6px 10px;background:#12253a;color:#8fc7ff;border:1px solid #3a5570;border-radius:6px;cursor:pointer;">交点</button>'
         + '<button class="plMode" data-m="perp" style="padding:6px 10px;background:#12253a;color:#8fc7ff;border:1px solid #3a5570;border-radius:6px;cursor:pointer;">中垂</button>'
         + '<button id="plsymClear" style="padding:6px 10px;background:#3a2328;color:#e89aa4;border:1px solid #7a4450;border-radius:6px;cursor:pointer;">清空</button>'
-        + '<button id="plsymDel" style="padding:6px 10px;background:#3a2328;color:#e89aa4;border:1px solid #7a4450;border-radius:6px;cursor:pointer;">删除</button></div>'
+        + '<button id="plsymDel" style="padding:6px 10px;background:#3a2328;color:#e89aa4;border:1px solid #7a4450;border-radius:6px;cursor:pointer;">删除</button>'
+        + '<button id="plsymCM" style="padding:6px 10px;background:#123a2a;color:#8fe0b0;border:1px solid #3a7055;border-radius:6px;cursor:pointer;">实数</button>'
+        + '<button id="plsymFR" style="padding:6px 10px;background:#3a2a12;color:#e0c78f;border:1px solid #705a3a;border-radius:6px;cursor:pointer;">分数</button></div>'
         + '<div id="plsymStatus" style="font-size:12px;color:#9fe0b0;min-height:16px;"></div>'
         + '<div id="plsymVars" style="display:flex;flex-direction:column;gap:6px;"></div>'
         + '<div id="plsymObjList" style="flex:1;overflow-y:auto;font-size:12px;'
@@ -826,7 +1294,7 @@ function buildTool() {
     S.ctx = S.canvas.getContext('2d');
     wireTool(root);
     sizeCanvas();
-    setStatus('输入点或线后点 提交');
+    setStatus('输入点/线/方程后点 提交(复数模式见按钮切换)');
 }
 function setStatus(t) {
     const e = document.getElementById('plsymStatus');
@@ -839,14 +1307,29 @@ function closeTool() {
 /* 对象短文本(列表行) */
 function objShort(o) {
     if (o.kind === 'pt')
-        return escHtml(o.label) + '(' + numText(o.x) + ', ' + numText(o.y) + ')';
+        return escHtml(o.label) + (S.cmplx
+            ? ': z=' + cplxPlain(o.x, o.y)
+            : '(' + numText(o.x) + ', ' + numText(o.y) + ')');
+    if (o.kind === 'cv')
+        return escHtml(o.label) + ': ' + escHtml(o.src);
     return escHtml(o.label) + ': ' + lineText(o.A, o.B, o.C);
 }
-/* 对象详情 HTML(点=坐标; 线=各种形式) */
+/* 对象详情 HTML(点=坐标双形式; 线=各种形式; 曲线=方程+变量) */
 function objDetailHTML(o) {
     if (o.kind === 'pt')
-        return '<div>x = ' + numHTML(o.x) + '</div>'
-            + '<div>y = ' + numHTML(o.y) + '</div>';
+        return S.cmplx
+            ? '<div>z = ' + cplxText(o.x, o.y) + '</div>'
+                + '<div>= (' + numHTML(o.x) + ', ' + numHTML(o.y) + ')</div>'
+            : '<div>x = ' + numHTML(o.x) + '</div>'
+                + '<div>y = ' + numHTML(o.y) + '</div>';
+    if (o.kind === 'cv')
+        return '<div>方程: ' + escHtml(o.src) + '</div>'
+            + (o._cxWarn && !S.cmplx
+                ? '<div style="color:#e8b96a;">复数值方程 — 请切换到复数模式</div>'
+                : '')
+            + (o.vars && o.vars.length
+                ? '<div style="color:#9fb4c9;">字母变量: ' + o.vars.join(', ')
+                    + '(左栏滑条可调)</div>' : '');
     return lineForms(o).map(f => f.gray
         ? '<div style="color:#4a5d72;">' + f.name + ': <span style="opacity:.85;">' + f.gray + '</span></div>'
         : '<div>' + f.name + ': ' + f.html + '</div>').join('');
@@ -855,7 +1338,7 @@ function refreshObjList() {
     const box = document.getElementById('plsymObjList');
     if (!box) return;
     box.innerHTML = '';
-    const all = S.pts.concat(S.lines);
+    const all = S.pts.concat(S.lines, S.cvs);
     if (!all.length) {
         const e = document.createElement('div');
         e.style.cssText = 'padding:6px 8px;font-size:11px;color:#5f7891;';
@@ -880,9 +1363,7 @@ function refreshObjList() {
             /* 模式激活: 行点第一对象 → 点第二对象执行(与画布点击同规则) */
             if (S.mode) {
                 if (!S.modeSrc) {
-                    const need = S.mode === 'xint' ? 'ln'
-                        : (S.mode === 'sym' ? null : 'pt');
-                    if (need && o.kind !== need) {
+                    if (!modeAccept(S.mode, o.kind)) {
                         setStatus('✗ ' + modeNeedText(S.mode) + '(当前点的是' + kindText(o) + ')');
                         return;
                     }
@@ -912,7 +1393,7 @@ function openObjPanel(o) {
     panel.innerHTML = '<div style="display:flex;align-items:center;'
         + 'justify-content:space-between;margin-bottom:6px;">'
         + '<b id="plsymPanelTitle" style="color:' + o.color + ';">'
-        + (o.kind === 'pt' ? '点 ' : '线 ') + escHtml(o.label) + '</b>'
+        + kindText(o) + ' ' + escHtml(o.label) + '</b>'
         + '<span id="plsymPanelX" style="cursor:pointer;color:#9fb4c9;'
         + 'font-size:15px;padding:0 4px;">×</span></div>'
         + '<div style="display:flex;gap:6px;align-items:center;margin:8px 0;'
@@ -944,7 +1425,7 @@ function openObjPanel(o) {
         if (!v) return;
         o.label = v;
         const t = document.getElementById('plsymPanelTitle');
-        if (t) t.textContent = (o.kind === 'pt' ? '点 ' : '线 ') + v;
+        if (t) t.textContent = kindText(o) + ' ' + v;
         refreshObjList(); drawAll();
     };
     const ci = document.getElementById('plsymColorIn');
@@ -976,7 +1457,7 @@ function showHover(o, row) {
     const panel = document.getElementById('plsymObjPanel');
     if (!box || (panel && panel.style.display !== 'none')) return;
     box.innerHTML = '<div style="font-weight:700;color:' + o.color + ';"'
-        + 'margin-bottom:4px;">' + (o.kind === 'pt' ? '点 ' : '线 ') + o.label
+        + 'margin-bottom:4px;">' + kindText(o) + ' ' + o.label
         + '</div>' + objDetailHTML(o);
     box.style.display = 'block';
 }
@@ -985,14 +1466,71 @@ function hideHover() {
     if (box) box.style.display = 'none';
 }
 /* ---------- 复制 / 删除 / 小工具 ---------- */
+/* 复数点输入: "a+bi"(顶层项分割, 系数可为精确表达式如 √2i) → {x,y} */
+function parseCplxPoint(src) {
+    src = src.trim();
+    if (!src || src.indexOf(',') >= 0 || src.indexOf('i') < 0) return null;
+    const terms = [];
+    let depth = 0, cur = '', sign = 1;
+    for (let k = 0; k < src.length; k++) {
+        const ch = src[k];
+        if (ch === '(') depth++;
+        if (ch === ')') depth--;
+        if ((ch === '+' || ch === '-') && depth === 0 && cur.trim() !== '') {
+            terms.push({ s: sign, b: cur.trim() });
+            cur = '';
+            sign = ch === '-' ? -1 : 1;
+        } else if ((ch === '+' || ch === '-') && depth === 0 && cur.trim() === '') {
+            if (ch === '-') sign = -sign;
+        } else cur += ch;
+    }
+    terms.push({ s: sign, b: cur.trim() });
+    let re = numZero(), im = numZero();
+    for (const t of terms) {
+        if (!t.b) return null;
+        if (t.b === 'i') { im = numAdd(im, numConst(t.s)); continue; }
+        if (t.b.endsWith('i')) {
+            const coef = t.b.slice(0, -1).replace(/\*+$/, '').trim() || '1';
+            const f = parseForm(tokenize(coef));
+            if (!f || !numIsZero(f.x) || !numIsZero(f.y)) return null;
+            im = numAdd(im, numMul(f.c, numConst(t.s)));
+            continue;
+        }
+        const f = parseForm(tokenize(t.b));
+        if (!f || !numIsZero(f.x) || !numIsZero(f.y)) return null;
+        re = numAdd(re, numMul(f.c, numConst(t.s)));
+    }
+    return { x: re, y: im };
+}
+/* 复数点文本 a+bi(HTML/纯文本; im=0 时只 a);
+ * 虚部含字母项时写 b*i(避免 bi 被误读/复制后语义歧义) */
+function cplxSuffix(y) {
+    const hasLetter = Object.keys(y.v || {})
+        .some(k => !rIsZero(y.v[k]));
+    return hasLetter ? '*i' : 'i';
+}
+function cplxText(x, y) {
+    if (numIsZero(y)) return numHTML(x);
+    const sg = numSign(y);
+    return numHTML(x) + (sg < 0 ? ' − ' : ' + ')
+        + numHTML(sg < 0 ? rNeg2(y) : y) + cplxSuffix(y);
+}
+function cplxPlain(x, y) {
+    if (numIsZero(y)) return numText(x);
+    const sg = numSign(y);
+    return numText(x) + (sg < 0 ? '-' : '+')
+        + numText(sg < 0 ? rNeg2(y) : y) + cplxSuffix(y);
+}
 function escHtml(s) {
     return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
         .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-/* 物体的表达式(复制用) */
+/* 物体的表达式(复制用; 复数模式点= a+bi) */
 function objFormula(o) {
     if (o.kind === 'pt')
-        return o.label + '(' + numText(o.x) + ', ' + numText(o.y) + ')';
+        return S.cmplx ? cplxPlain(o.x, o.y)
+            : o.label + '(' + numText(o.x) + ', ' + numText(o.y) + ')';
+    if (o.kind === 'cv') return o.src;
     return lineText(o.A, o.B, o.C);
 }
 function legacyCopy(s) {
@@ -1014,16 +1552,20 @@ function copyText(s) {
     return Promise.resolve(legacyCopy(s));
 }
 function copyFormula(o) {
-    copyText(objFormula(o)).then(okk => {
-        setStatus(okk ? '✓ 已复制: ' + objFormula(o) : '✗ 复制失败(浏览器限制)');
+    const txt = objFormula(o).replace(/\s+/g, '').replace(/−/g, '-');
+    copyText(txt).then(okk => {
+        setStatus(okk ? '✓ 已复制: ' + txt : '✗ 复制失败(浏览器限制)');
     });
 }
-/* 删除物体(点/线), 清理选中/操作源/面板 */
+/* 删除物体(点/线/曲线), 清理选中/操作源/面板 */
 function removeObject(o) {
-    const i1 = S.pts.indexOf(o);
-    if (i1 >= 0) S.pts.splice(i1, 1);
-    const i2 = S.lines.indexOf(o);
-    if (i2 >= 0) S.lines.splice(i2, 1);
+    let i = S.pts.indexOf(o);
+    if (i >= 0) S.pts.splice(i, 1);
+    i = S.lines.indexOf(o);
+    if (i >= 0) S.lines.splice(i, 1);
+    i = S.cvs.indexOf(o);
+    if (i >= 0) S.cvs.splice(i, 1);
+    pruneVars();
     if (S.sel === o) S.sel = null;
     if (S.modeSrc === o) S.modeSrc = null;
     if (S._panelObj === o) S._panelObj = null;
@@ -1062,19 +1604,48 @@ function refreshVarPanel() {
 function wireTool(root) {
     const inp = root.querySelector('#plsymIn');
     const submit = () => {
-        const src = inp.value.trim();
+        const src = normalizeInput(inp.value.replace(/\s+/g, ''));
         if (!src) return;
         try {
-            if (/[xy]/i.test(src.replace(/sqrt/g, ''))) {
-                const L = parseLineInput(src);
-                const l = addLine(L.A, L.B, L.C);
-                setStatus(l._dup ? '线 ' + l.label + ' 已存在(完全重合), 不重复创建'
-                    : '已加线 ' + l.label + ': ' + lineText(l.A, l.B, l.C));
-            } else {
-                const P = parsePointInput(src);
+            const hasEq = src.indexOf('=') >= 0;
+            const looksXY = /[xy]/i.test(src.replace(/sqrt/g, ''));
+            let handled = false;
+            if (hasEq && looksXY) {
+                try {
+                    const L = parseLineInput(src);
+                    const l = addLine(L.A, L.B, L.C);
+                    setStatus(l._dup ? '线 ' + l.label + ' 已存在(完全重合), 不重复创建'
+                        : '已加线 ' + l.label + ': ' + lineText(l.A, l.B, l.C));
+                    handled = true;
+                } catch (e1) { /* 非一次方程 → 落到曲线解析 */ }
+            }
+            if (!handled && hasEq) {
+                const cvp = parseCurveInput(src);
+                if (!cvp)
+                    throw new Error('无法解析方程(支持 + - * / ^ 括号 √ 函数与字母, 须含 x、y 或 z)');
+                const c = addCurve(cvp);
+                setStatus(c._dup ? '曲线 ' + c.label + ' 已存在(同方程), 不重复创建'
+                    : '已加曲线 ' + c.label + ': ' + c.src);
+            } else if (!handled) {
+                let P = S.cmplx ? parseCplxPoint(src) : null;
+                if (!P && S.cmplx && src.indexOf(',') < 0) {
+                    /* 复数模式: 单独一个数就是一个点(z = 该数 + 0i);
+                     * a,b / (a,b) 对仍走 parsePointInput(要求均为实数) */
+                    let t = src.trim();
+                    if (t.startsWith('(') && t.endsWith(')'))
+                        t = t.slice(1, -1).trim();
+                    try {
+                        const f = parseForm(tokenize(t));
+                        if (f && numIsZero(f.x) && numIsZero(f.y))
+                            P = { x: f.c, y: numZero() };
+                    } catch (e2) { P = null; }
+                }
+                if (!P) P = parsePointInput(src);
                 const p = addPoint(P.x, P.y);
-                setStatus(p._dup ? '点 ' + p.label + ' 已存在(坐标相同), 不重复创建'
-                    : '已加点 ' + p.label + '(' + numText(P.x) + ', ' + numText(P.y) + ')');
+                setStatus(p._dup ? '点 ' + p.label + ' 已存在(同位置), 不重复创建'
+                    : S.cmplx ? '已加点 ' + p.label + ': z=' + cplxPlain(P.x, P.y)
+                        : '已加点 ' + p.label + '(' + numText(P.x) + ', '
+                            + numText(P.y) + ')');
             }
             inp.value = '';
             S.sel = null;
@@ -1111,6 +1682,31 @@ function wireTool(root) {
     root.querySelector('#plsymDel').onclick = () => {
         if (!S.sel) { setStatus('✗ 先选中一个物体再删除'); return; }
         removeObject(S.sel);
+    };
+    root.querySelector('#plsymFR').onclick = () => {
+        S.frac = !S.frac;
+        const fb = root.querySelector('#plsymFR');
+        if (fb) fb.textContent = S.frac ? '分数' : '小数';
+        refreshObjList();
+        refreshForms();
+        drawAll();
+    };
+    /* 输入框提示随模式切换 */
+    const setPh = () => {
+        inp.placeholder = S.cmplx
+            ? '1+2i / z^2=1 / abs(z)=1' : '1,2 / y=x+1 / x^2+y^2=25';
+    };
+    setPh();
+    root.querySelector('#plsymCM').onclick = () => {
+        S.cmplx = !S.cmplx;
+        const cm = root.querySelector('#plsymCM');
+        if (cm) cm.textContent = S.cmplx ? '复数' : '实数';
+        setPh();
+        refreshObjList();
+        drawAll();
+        setStatus(S.cmplx
+            ? '复数模式: 复平面(横 Re, 纵 Im); 支持初等函数/Γ(n)/阶乘 n!/z/i/π'
+            : '实数模式: 直角坐标系');
     };
     /* Delete 键删除选中物体(输入框内除外) */
     document.addEventListener('keydown', ev => {
@@ -1185,8 +1781,8 @@ function sizeCanvas() {
 }
 function modeHint(m, hasSrc) {
     const names = { sym: '对称', conn: '连线', xint: '交点', perp: '中垂' };
-    const first = { sym: '对象', conn: '第一个点', xint: '第一条线', perp: '第一个点' };
-    const second = { sym: '对称中心/轴', conn: '第二个点', xint: '第二条线', perp: '第二个点' };
+    const first = { sym: '对象', conn: '第一个点', xint: '第一条线或曲线', perp: '第一个点' };
+    const second = { sym: '对称中心/轴(点或线)', conn: '第二个点', xint: '第二条线或曲线', perp: '第二个点' };
     return hasSrc ? names[m] + '模式: 请点击' + second[m] : names[m] + '模式: 请点击' + first[m];
 }
 function paintModes() {
@@ -1245,8 +1841,8 @@ function drawNumC(ctx, n, x, y, color, base) {
         first = false;
         if (p.isRat) {
             const r = p.num;
-            if (r.d === 1n) {
-                const t = r.n.toString();
+            if (r.d === 1n || (S && !S.frac)) {
+                const t = r.d === 1n ? r.n.toString() : decText(r);
                 ctx.fillText(t, cx, y + 3);
                 cx += ctx.measureText(t).width;
             } else {
@@ -1280,31 +1876,41 @@ function drawAll() {
     /* 网格(自适应步长 1/2/5×10^k) */
     let raw = 64 / S.view.scale;
     const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-    let step = mag;
-    for (const m of [1, 2, 5, 10]) if (m * mag >= raw) { step = m * mag; break; }
+    let step = mag, mSel = 1;
+    for (const mm of [1, 2, 5, 10]) if (mm * mag >= raw) { step = mm * mag; mSel = mm; break; }
+    /* step 的精确有理(mSel×10^k10) → 网格值标签永远显示标准确值 */
+    const k10 = Math.floor(Math.log10(raw));
+    const stepR = k10 >= 0
+        ? { r: R(BigInt(mSel) * 10n ** BigInt(k10), 1n), s: {}, v: {} }
+        : { r: R(BigInt(mSel), 10n ** BigInt(-k10)), s: {}, v: {} };
+    const gridTxt = n => {
+        if (n === 0) return '';
+        return rText({ n: BigInt(n) * stepR.r.n, d: stepR.r.d });
+    };
     const x0 = Math.floor(toMX(0) / step) * step;
     const x1 = toMX(W);
     const y0 = Math.floor(toMY(H) / step) * step;
     const y1 = toMY(0);
-    const stepInt = Math.abs(step - Math.round(step)) < 1e-9;
     ctx.lineWidth = 1;
     ctx.font = '10px "Segoe UI",sans-serif';
     for (let x = x0; x <= x1; x += step) {
         const sx = toSX(x);
         ctx.strokeStyle = Math.abs(x) < step / 2 ? '#3a5570' : '#15243a';
         ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, H); ctx.stroke();
-        if (Math.abs(x) > step / 2 && stepInt) {
+        const n = Math.round(x / step);
+        if (n !== 0) {
             ctx.fillStyle = '#5f7891';
-            ctx.fillText(String(Math.round(x)), sx + 2, toSY(0) + 12);
+            ctx.fillText(gridTxt(n), sx + 2, toSY(0) + 12);
         }
     }
     for (let y = y0; y <= y1; y += step) {
         const sy = toSY(y);
         ctx.strokeStyle = Math.abs(y) < step / 2 ? '#3a5570' : '#15243a';
         ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(W, sy); ctx.stroke();
-        if (Math.abs(y) > step / 2 && stepInt) {
+        const n = Math.round(y / step);
+        if (n !== 0) {
             ctx.fillStyle = '#5f7891';
-            ctx.fillText(String(Math.round(y)), toSX(0) + 2, sy - 3);
+            ctx.fillText(gridTxt(n), toSX(0) + 2, sy - 3);
         }
     }
     /* 坐标轴 + 箭头 */
@@ -1316,16 +1922,376 @@ function drawAll() {
     ctx.beginPath(); ctx.moveTo(W - 10, oy - 5); ctx.lineTo(W, oy); ctx.lineTo(W - 10, oy + 5); ctx.fill();
     ctx.beginPath(); ctx.moveTo(ox - 5, 10); ctx.lineTo(ox, 0); ctx.lineTo(ox + 5, 10); ctx.fill();
     ctx.font = '13px "Segoe UI",sans-serif';
-    ctx.fillText('x', W - 14, oy - 8);
-    ctx.fillText('y', ox + 8, 14);
+    ctx.fillText(S.cmplx ? 'Re' : 'x', W - 14, oy - 8);
+    ctx.fillText(S.cmplx ? 'Im' : 'y', ox + 8, 14);
     /* 线 */
     for (const l of S.lines) drawLine(l);
+    /* 曲线(marching squares 折线) */
+    for (const c of S.cvs) drawCurve(c);
     /* 点(后画, 压在线上) */
     for (const p of S.pts) drawPoint(p);
 }
 function highlight(o) {
     if (S.sel === o || S.modeSrc === o) return '#ffffff';
     return o.color;
+}
+/* ==================== 6b. 隐式曲线绘制与数值求交 ====================
+ * marching squares: 屏幕网格步长 6px 采样 f, 符号变化处线性插值出边;
+ * 边缓存按 视口/缩放/滑条值 失效。 */
+function curveSig() {
+    const vv = [];
+    for (const k in S.vars) vv.push(k + '=' + S.vars[k].val);
+    return vv.join(',');
+}
+/* 世界网格采样参数: 原点量化到步长并外扩 35% ——
+ * 平移不超过余量时 (x0,y0) 不变 → 缓存命中, 拖拽不重采样 */
+function worldGrid() {
+    const cv = S.canvas, W = cv.clientWidth, H = cv.clientHeight;
+    const scale = S.view.scale, wstep = 6 / scale;
+    const mgx = W / scale * 0.35, mgy = H / scale * 0.35;
+    const x0 = Math.floor((toMX(0) - mgx) / wstep) * wstep;
+    const y0 = Math.floor((toMY(H) - mgy) / wstep) * wstep;
+    const nx = Math.ceil((W / scale + 2 * mgx) / wstep) + 1;
+    const ny = Math.ceil((H / scale + 2 * mgy) / wstep) + 1;
+    return { wstep, x0, y0, nx, ny };
+}
+/* z-only 解析方程直接解根: 粗扫 |f| 局部极小 + Newton 迭代(数值导数)。
+ * 根与视口无关 → 缓存只随滑条失效, 平移缩放零重算, 不再逐点试 */
+function curveRoots(c) {
+    const cv = S.canvas, W = cv.clientWidth, H = cv.clientHeight;
+    const scale = S.view.scale, st = 12 / scale;
+    /* 缓存键含量化视口中心: 拖拽(中心移动 < 1/4 扫描步长×4)保持命中,
+     * 大幅平移才重扫 */
+    const qcx = Math.round(toMX(W / 2) / (st * 4));
+    const qcy = Math.round(toMY(H / 2) / (st * 4));
+    const sig = 'R|' + curveSig() + '|' + qcx + ',' + qcy;
+    if (c._roots && c._rootSig === sig) return c._roots;
+    const fn = curveFn(c);
+    const mgx = W / scale + st * 4, mgy = H / scale + st * 4;
+    const x0 = toMX(0) - mgx, y0 = toMY(H) - mgy;
+    const nx = Math.ceil(2 * mgx / st), ny = Math.ceil(2 * mgy / st);
+    const M = new Float64Array((nx + 1) * (ny + 1));
+    for (let j = 0; j <= ny; j++) {
+        const wy = y0 + j * st;
+        for (let i = 0; i <= nx; i++) {
+            const v = fn(x0 + i * st, wy);
+            M[j * (nx + 1) + i] = Math.hypot(v[0], v[1]);
+        }
+    }
+    const cands = [];
+    for (let j = 1; j < ny; j++) {
+        for (let i = 1; i < nx; i++) {
+            const m = M[j * (nx + 1) + i];
+            if (!isFinite(m) || m > 1e9) continue;
+            if (M[j * (nx + 1) + i - 1] < m || M[j * (nx + 1) + i + 1] < m
+                || M[(j - 1) * (nx + 1) + i] < m || M[(j + 1) * (nx + 1) + i] < m
+                || M[(j - 1) * (nx + 1) + i - 1] < m
+                || M[(j - 1) * (nx + 1) + i + 1] < m
+                || M[(j + 1) * (nx + 1) + i - 1] < m
+                || M[(j + 1) * (nx + 1) + i + 1] < m) continue;
+            cands.push([m, x0 + i * st, y0 + j * st]);
+        }
+    }
+    cands.sort((a, b) => a[0] - b[0]);
+    const roots = [];
+    for (let ci = 0; ci < cands.length && ci < 24 && roots.length < 32; ci++) {
+        let zx = cands[ci][1], zy = cands[ci][2];
+        for (let it = 0; it < 40; it++) {
+            const v = fn(zx, zy);
+            if (!isFinite(v[0]) || !isFinite(v[1])) { zx = NaN; break; }
+            const h = 1e-7;
+            const vx = fn(zx + h, zy), vx2 = fn(zx - h, zy);
+            const vy = fn(zx, zy + h), vy2 = fn(zx, zy - h);
+            const dr = (vx[0] - vx2[0]) / (2 * h), di = (vy[0] - vy2[0]) / (2 * h);
+            const den = dr * dr + di * di;
+            if (!isFinite(den) || den < 1e-30) break;
+            const qr = (v[0] * dr + v[1] * di) / den;
+            const qi = (v[1] * dr - v[0] * di) / den;
+            zx -= qr; zy -= qi;
+            if (!isFinite(zx) || !isFinite(zy)) { zx = NaN; break; }
+            if (Math.hypot(qr, qi) < 1e-12) break;
+        }
+        if (!isFinite(zx) || !isFinite(zy)) continue;
+        const m2 = Math.hypot(...fn(zx, zy));
+        if (m2 > 1e-7 * (1 + Math.abs(zx) + Math.abs(zy))) continue;
+        let dup = false;
+        for (const r of roots)
+            if (Math.hypot(r[0] - zx, r[1] - zy) < 1e-6 * (1 + Math.abs(zx))) {
+                dup = true; break;
+            }
+        if (!dup) roots.push([zx, zy]);
+    }
+    c._roots = roots;
+    c._rootSig = sig;
+    return roots;
+}
+function pushMap(m, k, v) {
+    const a = m.get(k);
+    if (a) a.push(v); else m.set(k, [v]);
+}
+function curveEdges(c) {
+    const w = worldGrid();
+    const sig = [S.cmplx ? 1 : 0, +w.wstep.toFixed(5), +w.x0.toFixed(5),
+        +w.y0.toFixed(5), w.nx, w.ny, curveSig()].join('|');
+    if (c._edges && c._sig === sig) return c._edges;
+    let edges;
+    if (S.cmplx && c.zOnly) {
+        /* z-only: 解根(视口无关) */
+        const roots = curveRoots(c);
+        if (c._rootEdgesSrc !== roots) {
+            c._rootEdges = roots.map(p => [p[0], p[1], p[0], p[1]]);
+            c._rootEdgesSrc = roots;
+        }
+        edges = c._rootEdges;
+        c._cxWarn = false;
+    } else {
+        const fn = curveFn(c);
+        const vre = new Float64Array((w.nx + 1) * (w.ny + 1));
+        const vim = new Float64Array((w.nx + 1) * (w.ny + 1));
+        let reM = 0, imM = 0;
+        for (let j = 0; j <= w.ny; j++) {
+            const wy = w.y0 + j * w.wstep;
+            for (let i = 0; i <= w.nx; i++) {
+                const v = fn(w.x0 + i * w.wstep, wy);
+                const k = j * (w.nx + 1) + i;
+                vre[k] = v[0]; vim[k] = v[1];
+                if (isFinite(v[0])) reM = Math.max(reM, Math.abs(v[0]));
+                if (isFinite(v[1])) imM = Math.max(imM, Math.abs(v[1]));
+            }
+        }
+        /* 实数模式: 只画实值方程; 复数模式: 零集 = {re=0} ∩ {im=0}
+         * (一 arrive 分量恒 0 时退化为单分量 marching; 都不恒 0 →
+         * 按单元求交得离散点, 存为退化边[点云]) */
+        c._cxWarn = !S.cmplx && imM > 1e-9 * (1 + reM);
+        if (!S.cmplx) {
+            edges = c._cxWarn ? [] : marchGrid(vre, w).edges;
+        } else {
+            const imFlat = imM < 1e-12 * (1 + reM);
+            const reFlat = reM < 1e-12 * (1 + imM);
+            if (imFlat) edges = marchGrid(vre, w).edges;
+            else if (reFlat) edges = marchGrid(vim, w).edges;
+            else {
+                /* 按单元求交: 插值边严格落在所属单元内, 同单元跨族求交
+                 * 即完备 —— O(单元数) 替代 O(边²) */
+                const A = marchGrid(vre, w), B = marchGrid(vim, w);
+                const mapA = new Map(), mapB = new Map();
+                for (let k = 0; k < A.edges.length; k++)
+                    pushMap(mapA, A.cells[k], A.edges[k]);
+                for (let k = 0; k < B.edges.length; k++)
+                    pushMap(mapB, B.cells[k], B.edges[k]);
+                const pts = [];
+                for (const [cell, ea] of mapA) {
+                    const eb = mapB.get(cell);
+                    if (!eb) continue;
+                    for (const e1 of ea) for (const e2 of eb) {
+                        const p = segX([e1[0], e1[1]], [e1[2], e1[3]],
+                            [e2[0], e2[1]], [e2[2], e2[3]]);
+                        if (p && isFinite(p[0]) && isFinite(p[1])) pts.push(p);
+                    }
+                }
+                const merged = [];
+                for (const p of pts) {
+                    let dup = false;
+                    for (const q of merged) {
+                        const dx = (p[0] - q[0]) * S.view.scale;
+                        const dy = (p[1] - q[1]) * S.view.scale;
+                        if (dx * dx + dy * dy < 16) { dup = true; break; }
+                    }
+                    if (!dup) merged.push(p);
+                }
+                /* 相邻点(≤1.5 格)连成短边 → 连续曲线; 孤立点保留为点。
+                 * 不设硬数量上限(旧版按数量截断会砍掉长曲线末端) */
+                const used = new Array(merged.length).fill(false);
+                edges = [];
+                const lim = 2.25 * w.wstep * w.wstep;
+                for (let a = 0; a < merged.length; a++) {
+                    if (used[a]) continue;
+                    let best = -1, bd = lim;
+                    for (let b = a + 1; b < merged.length; b++) {
+                        if (used[b]) continue;
+                        const dx = merged[b][0] - merged[a][0];
+                        const dy = merged[b][1] - merged[a][1];
+                        const d2 = dx * dx + dy * dy;
+                        if (d2 < bd) { bd = d2; best = b; }
+                    }
+                    if (best >= 0) {
+                        used[a] = used[best] = true;
+                        edges.push([merged[a][0], merged[a][1],
+                            merged[best][0], merged[best][1]]);
+                    } else {
+                        edges.push([merged[a][0], merged[a][1],
+                            merged[a][0], merged[a][1]]);
+                    }
+                }
+            }
+        }
+    }
+    c._edges = edges;
+    c._sig = sig;
+    return edges;
+}
+/* marching squares(世界网格) → { edges, cells }:
+ * 每条边记录所属单元(用于按单元求交) */
+function marchGrid(vals, w) {
+    const lerp = (va, vb, pa, pb) => {
+        const t = va / (va - vb);
+        return [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t];
+    };
+    const edges = [], cells = [];
+    const { wstep, x0, y0, nx, ny } = w;
+    for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+            const va = vals[j * (nx + 1) + i], vb = vals[j * (nx + 1) + i + 1],
+                vc = vals[(j + 1) * (nx + 1) + i + 1],
+                vd = vals[(j + 1) * (nx + 1) + i];
+            if (isNaN(va) || isNaN(vb) || isNaN(vc) || isNaN(vd)) continue;
+            const code = (va > 0 ? 1 : 0) | (vb > 0 ? 2 : 0)
+                | (vc > 0 ? 4 : 0) | (vd > 0 ? 8 : 0);
+            if (code === 0 || code === 15) continue;
+            const A = [x0 + i * wstep, y0 + j * wstep];
+            const B = [A[0] + wstep, A[1]];
+            const C2 = [B[0], A[1] + wstep];
+            const D = [A[0], C2[1]];
+            const e0 = () => lerp(va, vb, A, B);
+            const e1 = () => lerp(vb, vc, B, C2);
+            const e2 = () => lerp(vd, vc, D, C2);
+            const e3 = () => lerp(va, vd, A, D);
+            const add = (p, q) => {
+                edges.push([p[0], p[1], q[0], q[1]]);
+                cells.push(i * (ny + 1) + j);
+            };
+            switch (code) {
+                case 1: case 14: add(e0(), e3()); break;
+                case 2: case 13: add(e0(), e1()); break;
+                case 3: case 12: add(e3(), e1()); break;
+                case 4: case 11: add(e1(), e2()); break;
+                case 6: case 9: add(e0(), e2()); break;
+                case 7: case 8: add(e3(), e2()); break;
+                case 5: add(e0(), e3()); add(e1(), e2()); break;
+                case 10: add(e0(), e1()); add(e3(), e2()); break;
+            }
+        }
+    }
+    return { edges, cells };
+}
+function drawCurve(c) {
+    const ctx = S.ctx;
+    const eds = curveEdges(c);
+    if (!eds.length) return;
+    const col = highlight(c);
+    ctx.lineWidth = (c.width || 1.5) + ((S.sel === c || S.modeSrc === c) ? 1 : 0);
+    const segs = [], dots = [];
+    for (const e of eds)
+        (Math.abs(e[0] - e[2]) + Math.abs(e[1] - e[3]) < 1e-9 ? dots : segs).push(e);
+    ctx.strokeStyle = col;
+    if (segs.length) {
+        ctx.beginPath();
+        for (const e of segs) {
+            ctx.moveTo(toSX(e[0]), toSY(e[1]));
+            ctx.lineTo(toSX(e[2]), toSY(e[3]));
+        }
+        ctx.stroke();
+    }
+    if (dots.length) {
+        ctx.fillStyle = col;
+        for (const d of dots) {
+            ctx.beginPath();
+            ctx.arc(toSX(d[0]), toSY(d[1]), 2.5 + (c.width || 1.5) * 0.5, 0, 7);
+            ctx.fill();
+        }
+    }
+    ctx.font = '12px "Segoe UI",sans-serif';
+    ctx.fillStyle = col;
+    const m = eds[Math.floor(eds.length / 2)];
+    ctx.fillText(c.label, toSX((m[0] + m[2]) / 2) + 4, toSY((m[1] + m[3]) / 2) - 6);
+}
+/* 对象的可见线段(ln = 视口内整条线; cv = marching squares 边) */
+function objEdges(o) {
+    if (o.kind === 'cv') return curveEdges(o);
+    if (o.kind !== 'ln') return [];
+    const W = S.canvas.clientWidth, H = S.canvas.clientHeight;
+    const A = numApprox(o.A), B = numApprox(o.B), C = numApprox(o.C);
+    if (Math.abs(B) < 1e-12) {
+        if (Math.abs(A) < 1e-12) return [];
+        const xw = -C / A;
+        return [[xw, toMY(H + 40), xw, toMY(-40)]];
+    }
+    const k = -A / B, b0 = -C / B;
+    const x1 = toMX(-40), x2 = toMX(W + 40);
+    return [[x1, k * x1 + b0, x2, k * x2 + b0]];
+}
+/* 两线段求交(含端点); 平行且共线时两零线重合 → 整段为解, 取中点 */
+function segX(p1, p2, p3, p4) {
+    const d1x = p2[0] - p1[0], d1y = p2[1] - p1[1];
+    const d2x = p4[0] - p3[0], d2y = p4[1] - p3[1];
+    const den = d1x * d2y - d1y * d2x;
+    if (!isFinite(den)) return null;
+    if (Math.abs(den) < 1e-15) {
+        /* 平行: 共线判定(s2 到 e1 所在直线的距离) */
+        const len1 = Math.hypot(d1x, d1y);
+        if (!len1) return null;
+        const cr = (p3[0] - p1[0]) * d1y - (p3[1] - p1[1]) * d1x;
+        if (Math.abs(cr) / len1 > 0.15) return null;
+        return [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2];
+    }
+    const t = ((p3[0] - p1[0]) * d2y - (p3[1] - p1[1]) * d2x) / den;
+    const u = ((p3[0] - p1[0]) * d1y - (p3[1] - p1[1]) * d1x) / den;
+    if (t < -1e-9 || t > 1 + 1e-9 || u < -1e-9 || u > 1 + 1e-9) return null;
+    return [p1[0] + t * d1x, p1[1] + t * d1y];
+}
+/* 曲线/线 交点(数值, 逐线段对求交后按屏幕距离合并), 最多 8 个 */
+function intersectObjs(a, b) {
+    const EA = objEdges(a), EB = objEdges(b);
+    const raw = [];
+    for (const e1 of EA) {
+        const s1 = [e1[0], e1[1]], t1 = [e1[2], e1[3]];
+        for (const e2 of EB) {
+            const p = segX(s1, t1, [e2[0], e2[1]], [e2[2], e2[3]]);
+            if (p && isFinite(p[0]) && isFinite(p[1])) raw.push(p);
+        }
+    }
+    const merged = [];
+    for (const p of raw) {
+        let dup = false;
+        for (const q of merged) {
+            const dx = (p[0] - q[0]) * S.view.scale;
+            const dy = (p[1] - q[1]) * S.view.scale;
+            if (dx * dx + dy * dy < 16) { dup = true; break; }
+        }
+        if (!dup) merged.push(p);
+    }
+    return merged.slice(0, 8);
+}
+/* 浮点 → 精确有理(1e-6 四舍五入约分), 供数值交点建点 */
+function numFromFloat(v) {
+    if (!isFinite(v)) return null;
+    const neg = v < 0;
+    const m = Math.round(Math.abs(v) * 1e6);
+    if (m === 0) return numConst(0);
+    const r = R(BigInt(m), 1000000n);
+    return neg ? { r: { n: -r.n, d: r.d }, s: {}, v: {} } : { r, s: {}, v: {} };
+}
+/* 复数模式: 曲线零集离散点(退化边端点) */
+function zeroPts(o) {
+    const out = [];
+    for (const e of objEdges(o))
+        if (Math.abs(e[0] - e[2]) + Math.abs(e[1] - e[3]) < 1e-9)
+            out.push([e[0], e[1]]);
+    return out;
+}
+/* 点是否落在对象上(线=距离; 曲线=|f| 小) */
+function onObjPt(p, o) {
+    if (o.kind === 'ln') {
+        const A = numApprox(o.A), B = numApprox(o.B), C = numApprox(o.C);
+        const den = Math.sqrt(A * A + B * B);
+        if (!den) return false;
+        return Math.abs(A * p[0] + B * p[1] + C) / den * S.view.scale < 4;
+    }
+    if (o.kind === 'cv') {
+        const v = curveFn(o)(p[0], p[1]);
+        return Math.hypot(v[0], v[1]) < 1e-6;
+    }
+    return false;
 }
 function drawPoint(p) {
     const ctx = S.ctx;
@@ -1342,14 +2308,27 @@ function drawPoint(p) {
     ctx.font = '12px "Segoe UI",sans-serif';
     const lab = p.label + '(';
     ctx.fillStyle = col;
-    const w1 = ctx.measureText(lab).width;
     let bx = px + 8, by = py - 8;
     ctx.fillText(lab, bx, by);
-    const w2 = drawNumC(ctx, p.x, bx + w1, by, col);
-    ctx.fillText(', ', bx + w1 + w2, by);
-    const w3 = ctx.measureText(', ').width;
-    drawNumC(ctx, p.y, bx + w1 + w2 + w3, by, col);
-    if (hasVar) { ctx.fillStyle = '#ffd54f'; ctx.fillText('?', bx + w1 + w2 + w3 + ctx.measureText('1').width + 14, by); }
+    let cx = bx + ctx.measureText(lab).width;
+    if (S.cmplx) {
+        cx += drawNumC(ctx, p.x, cx, by, col);
+        if (!numIsZero(p.y)) {
+            const sg = numSign(p.y);
+            const op = sg < 0 ? '−' : '+';
+            ctx.fillText(op, cx, by); cx += ctx.measureText(op).width + 2;
+            cx += drawNumC(ctx, sg < 0 ? rNeg2(p.y) : p.y, cx, by, col);
+            ctx.fillText('i', cx, by); cx += ctx.measureText('i').width;
+        }
+        ctx.fillText(')', cx, by);
+    } else {
+        const w2 = drawNumC(ctx, p.x, cx, by, col);
+        ctx.fillText(', ', cx + w2, by);
+        const w3 = ctx.measureText(', ').width;
+        drawNumC(ctx, p.y, cx + w2 + w3, by, col);
+        cx = cx + w2 + w3;
+    }
+    if (hasVar) { ctx.fillStyle = '#ffd54f'; ctx.fillText('?', cx + 14, by); }
 }
 function drawLine(l) {
     const ctx = S.ctx, W = S.canvas.clientWidth, H = S.canvas.clientHeight;
@@ -1400,6 +2379,23 @@ function hitTest(ev) {
             numMul(l.B, numConst(my))), l.C))) / Math.sqrt(den);
         if (d * S.view.scale < 5) return l;
     }
+    /* 曲线(点到边最短屏幕距离 < 6px) */
+    let bestCv = null, bestD = 36;
+    for (let i = S.cvs.length - 1; i >= 0; i--) {
+        const c = S.cvs[i];
+        for (const e of curveEdges(c)) {
+            const ax = toSX(e[0]), ay = toSY(e[1]);
+            const bx = toSX(e[2]), by = toSY(e[3]);
+            const dx = bx - ax, dy = by - ay;
+            const len2 = dx * dx + dy * dy;
+            let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+            t = Math.max(0, Math.min(1, t));
+            const qx = ax + t * dx - px, qy = ay + t * dy - py;
+            const d2 = qx * qx + qy * qy;
+            if (d2 < bestD) { bestD = d2; bestCv = c; }
+        }
+    }
+    if (bestCv) return bestCv;
     return null;
 }
 function handleClick(ev) {
@@ -1409,8 +2405,7 @@ function handleClick(ev) {
     if (S.mode) {
         if (!obj) return;
         if (!S.modeSrc) {
-            const need = S.mode === 'xint' ? 'ln' : (S.mode === 'sym' ? null : 'pt');
-            if (need && obj.kind !== need) {
+            if (!modeAccept(S.mode, obj.kind)) {
                 setStatus('✗ ' + modeNeedText(S.mode) + '(当前点的是' + kindText(obj) + ')');
                 return;
             }
@@ -1433,17 +2428,34 @@ function handleClick(ev) {
     refreshForms();
     drawAll();
 }
-function kindText(o) { return o.kind === 'pt' ? '点' : '线'; }
+function kindText(o) {
+    return o.kind === 'pt' ? '点' : (o.kind === 'cv' ? '曲线' : '线');
+}
+/* 模式首对象类型: sym 任意; xint 线或曲线; conn/perp 只点 */
+function modeAccept(m, kind) {
+    if (m === 'sym') return true;
+    if (m === 'xint') return kind === 'ln' || kind === 'cv';
+    return kind === 'pt';
+}
 function modeNeedText(m) {
-    return { sym: '第一个对象可为点或线', conn: '连线需要点',
-        xint: '交点需要线', perp: '中垂需要点' }[m];
+    return { sym: '第一个对象任意, 中心/轴须为点或线', conn: '连线需要点',
+        xint: '交点需要两条线或曲线', perp: '中垂需要点' }[m];
 }
 function runMode(a, b) {
     try {
         let msg = '';
         if (S.mode === 'sym' || a === S.sel) {
-            /* 对称: 点→点/线, 线→点/线 */
-            if (a.kind === 'pt') {
+            /* 对称: 中心/轴只能是点或线(结论公式直接复合映射) */
+            if (b.kind === 'cv')
+                throw new Error('对称中心/轴只能是点或线(不能是曲线)');
+            if (a.kind === 'cv') {
+                const nc = reflectCurve(a, b);
+                if (!nc) throw new Error('对称曲线构造失败(中心含未赋值字母?)');
+                const nv = addCurve(nc);
+                msg = nv._dup ? nv.label + ' 与已有对象重合, 不重复创建'
+                    : nv.label + ' 是 ' + a.label + ' 关于' + kindText(b) + b.label
+                        + ' 的对称曲线';
+            } else if (a.kind === 'pt') {
                 const p = b.kind === 'pt'
                     ? reflectPointAboutPoint(a, b)
                     : reflectPointAboutLine(a, b);
@@ -1468,13 +2480,36 @@ function runMode(a, b) {
             msg = nl._dup ? nl.label + ' 与已有对象重合, 不重复创建'
                 : nl.label + ' 是 ' + a.label + b.label + ' 的连线';
         } else if (S.mode === 'xint') {
-            if (a.kind !== 'ln' || b.kind !== 'ln') throw new Error('交点需要两条线');
-            if (linesParallel(a, b)) throw new Error('两线平行(或重合), 无交点, 跳过');
-            const P = intersectLines(a, b);
-            if (!P) throw new Error('交点无法精确表示(分母含字母/根号)');
-            const np = addPoint(P.x, P.y);
-            msg = np._dup ? np.label + ' 与已有对象重合, 不重复创建'
-                : np.label + ' 是 ' + a.label + ' 与 ' + b.label + ' 的交点';
+            if (a.kind === 'ln' && b.kind === 'ln') {
+                if (linesParallel(a, b)) throw new Error('两线平行(或重合), 无交点, 跳过');
+                const P = intersectLines(a, b);
+                if (!P) throw new Error('交点无法精确表示(分母含字母/根号)');
+                const np = addPoint(P.x, P.y);
+                msg = np._dup ? np.label + ' 与已有对象重合, 不重复创建'
+                    : np.label + ' 是 ' + a.label + ' 与 ' + b.label + ' 的交点';
+            } else {
+                /* 含曲线: 实数模式走 marching 边逐对求交;
+                 * 复数模式零集为离散点 → 取落在对方上的点 */
+                if (a.kind === 'pt' || b.kind === 'pt')
+                    throw new Error('交点需要两条线或曲线');
+                let ps;
+                if (S.cmplx) {
+                    const cv = a.kind === 'cv' ? a : b;
+                    const other = cv === a ? b : a;
+                    const zp = zeroPts(cv);
+                    ps = zp.length ? zp.filter(p => onObjPt(p, other))
+                        : intersectObjs(cv, other);
+                } else ps = intersectObjs(a, b);
+                if (!ps.length)
+                    throw new Error('可视范围内没找到交点(可缩放/平移后再试)');
+                const labels = [];
+                for (const p of ps) {
+                    const np = addPoint(numFromFloat(p[0]), numFromFloat(p[1]));
+                    labels.push(np._dup ? np.label + '(重合)' : np.label);
+                }
+                msg = labels.join(', ') + ' ≈ ' + a.label + ' 与 ' + b.label
+                    + ' 的交点(数值解)';
+            }
         } else if (S.mode === 'perp') {
             if (a.kind !== 'pt' || b.kind !== 'pt') throw new Error('中垂线需要两个点');
             const L = perpBisectorLine(a, b);
