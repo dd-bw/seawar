@@ -541,7 +541,9 @@ function applyMods(order, reg, C, Game) {
         try {
             if (def.config) deepMerge(C.config, def.config);
             if (def.objects)
-                for (const d of buildDefs({ items: def.objects }, modBase(id)))
+                /* img 基址含模组目录名(与 mod_modern 的 M.imgBase 同规则:
+                 * modBase(id) + id + '/img/'), 防 mods//img/ 这类丢目录的路径 */
+                for (const d of buildDefs({ items: def.objects }, modBase(id) + id))
                     if (!C.objects.some(x => x.key === d.key)) C.objects.push(d);
             if (def.rules) {
                 const R = def.rules;

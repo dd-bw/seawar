@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-113';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-114';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -224,14 +224,6 @@ async function _modsBoot(forcedDirs) {
           console.error('[mods] ✗ 装配失败完整报告(模组已装载但补丁出错):');
           for (const e of r2.errors) console.error('   ✗ ' + e);
         }
-        /* 快照物体基线(必须在装配后): 基线=模组填充后的物体表 ——
-         * 热应用复位(_resetUIForMods 9c)还原到这份基线。
-         * 装配前快照会得到空数组基线, 热应用一复位物体全消失;
-         * 空基线且当前有物体时允许重新快照(自愈) */
-        if (typeof OBJECTS !== 'undefined'
-            && (!window._OBJECTS_BASE || !window._OBJECTS_BASE.length))
-          window._OBJECTS_BASE = OBJECTS.map(o =>
-            JSON.parse(JSON.stringify(o)));
     }
   /* 判定未被补丁时: 用合并后的声明式规则合成默认实现 */
   if (!C.__patched.has('canPlace'))
@@ -251,6 +243,12 @@ async function _modsBoot(forcedDirs) {
       OBJECTS.push({ key: d.key, name: d.label, cells: d.cells,
         _adj: d.adj, img: d.img, _fitImg: d._fitImg });
   }
+  /* 快照物体基线(必须在填充之后): 基线=本次装配填充后的物体表 ——
+   * 热应用复位(_resetUIForMods 9c)还原到这份基线。
+   * 旧版在填充前快照得到空基线, 首装一复位物体坞被清空, 已修正 */
+  if (typeof OBJECTS !== 'undefined')
+    window._OBJECTS_BASE = OBJECTS.map(o =>
+      JSON.parse(JSON.stringify(o)));
   /* 底层配置覆盖(棋盘尺寸/格子像素) —— 在 Game 实例化前生效 */
   A_BOARD = (C.config.boardSize | 0) || 10;
   CELL = (C.config.cell | 0) || 36;
@@ -789,7 +787,6 @@ function _landAnimal(key) {
 const IMG = {};   // 图像表: loadImgs 从各模组 img/ 目录填充(本文件无内置 base64)
 /* 内嵌 base64(构建时由 _embed_imgs.js 注入): 服务器 img/ 请求失败时的兜底 */
 /* 内嵌 base64 图像表已删除: 图片全部从各模组 img/ 目录加载 */
-const IMGERR = {};   // 诊断: key -> 最后一次失败的路径/原因
 
 function loadImgs(cb) {
   let left = OBJECTS.length + 1;   // 苍蝇图独立加载
@@ -802,46 +799,16 @@ function loadImgs(cb) {
     cb();
   };
   const finish = () => { if (--left === 0) done(); };
-  const setImg = (d, url) => {
-    const im = new Image();
-    IMG[d.key] = im;   // 先入表(防同步 onload 竞态)
-    im.onload = finish;
-    im.onerror = () => { failed.push(d.name); finish(); };
-    im.src = url;
-  };
-  // 多候选路径: 相对页(兼容 /cheat-mode_ddbw/ 子目录)/中文显式编码/域名根
+  /* 多候选路径: 模组 img/ 目录(主路径) → 相对页 → 中文显式编码 → 域名根 */
   const paths = d => [
-    ...(d.img ? [d.img] : []),   // 模组物品: mods/<dir>/img/xx.png
+    ...(d.img ? [d.img] : []),   // 模组物品: <base>mods/<dir>/img/xx.png
     'img/' + d.name + '.png',
     'img/' + encodeURIComponent(d.name) + '.png',
     './img/' + d.name + '.png',
     '/img/' + d.name + '.png',
   ];
-  const tryFetch = (d, ps, i) => {
-    if (i >= ps.length) {           // 显式请求全失败
-      if (!_isHttp()) { tryImg(d, ps, 0); return; }   // file://: 直载兜底
-      failed.push(d.name + (IMGERR[d.key] ? '[' + IMGERR[d.key] + ']' : ''));
-      finish();
-      return;
-    }
-    // 显式请求图片(带 HTTP 状态诊断), 取回后转 dataURL 喂给 Image
-    fetch(ps[i], { cache: 'no-cache' })
-      .then(r => {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.blob();
-      })
-      .then(b => new Promise((res, rej) => {
-        const fr = new FileReader();
-        fr.onload = () => res(fr.result);
-        fr.onerror = () => rej(new Error('blob-read'));
-        fr.readAsDataURL(b);
-      }))
-      .then(url => setImg(d, url))
-      .catch(e => {
-        IMGERR[d.key] = ps[i] + ':' + (e && e.message || 'fetch');
-        tryFetch(d, ps, i + 1);
-      });
-  };
+  /* 图片直接用 <img> 取对应路径(不走 fetch): file:// 双击与 HTTP
+   * 同一条路径, 无 CORS 问题, 也不产生多余的失败请求 */
   const tryImg = (d, ps, i) => {
     if (i >= ps.length) {
       failed.push(d.name);
@@ -849,24 +816,19 @@ function loadImgs(cb) {
       return;
     }
     const im = new Image();
-    IMG[d.key] = im;
+    IMG[d.key] = im;   // 先入表(防同步 onload 竞态)
     im.onload = () => { if (im.naturalWidth) finish(); else tryImg(d, ps, i + 1); };
     im.onerror = () => tryImg(d, ps, i + 1);
     im.src = ps[i];
   };
-  for (const d of OBJECTS) {
-    // 多候选路径显式请求(mods/<dir>/img/ 等)
-    tryFetch(d, paths(d), 0);
-  }
-  // 苍蝇图: 同样只走模组 img/ 路径(无放置需求)
-  // 苍蝇图: 属于 fly_mod 模组, 仅在 fly_mod 已装配时从其 img/ 加载
-  // (旧版写死的根目录 img/苍蝇.png 已随内容迁移进模组而不存在)
+  for (const d of OBJECTS) tryImg(d, paths(d), 0);
+  /* 苍蝇图: 属于 fly_mod 模组, 仅在 fly_mod 已装配时从其 img/ 加载
+   * (与 M.imgBase 同规则: modBase + 目录名 + img/) */
   const flyD = { key: 'fly', name: '苍蝇' };
   if (window.MODS_REG && window.MODS_REG['fly_mod']) {
-    const fb = (window.MODS_BASE && window.MODS_BASE.fly_mod)
-      || ModEngine.modBase('fly_mod');
-    tryFetch(flyD, [
-      fb + 'fly_mod/img/苍蝇.png',
+    tryImg(flyD, [
+      ModEngine.modBase('fly_mod') + 'fly_mod/img/苍蝇.png',
+      'mods/fly_mod/img/苍蝇.png',
       '../mods/fly_mod/img/苍蝇.png',
       '/animals/mods/fly_mod/img/苍蝇.png',
     ], 0);
