@@ -47,7 +47,7 @@ window.ModModern.registerCamp('A', {
           traits: '破甲II', stats: { armor: 0, pierce: 2, stealth: 0 },
           patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ],
           desc: '榴弹炮。', img: 'm109.png' },
-        { id: 'A_a10', place: 'both', name: 'A10疣猪', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]],
+        { id: 'A_a10', place: 'both', name: 'A10疣猪', shape: [[0,1],[1,0],[1,1],[1,2],[2,1]],
           traits: '破甲II', stats: { armor: 0, pierce: 2, stealth: 0 },
           patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 },
                       { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ],
