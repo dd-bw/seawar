@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-122c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-131c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -241,7 +241,7 @@ async function _modsBoot(forcedDirs) {
     OBJECTS.length = 0;   // const 数组: 替换内容(引用不变)
     for (const d of src)
       OBJECTS.push({ key: d.key, name: d.label, cells: d.cells,
-        _adj: d.adj, img: d.img, _fitImg: d._fitImg });
+        _adj: d.adj, img: d.img, _fitImg: d._fitImg, _gw: d._gw });
   }
   /* 快照物体基线(必须在填充之后): 基线=本次装配填充后的物体表 ——
    * 热应用复位(_resetUIForMods 9c)还原到这份基线。
@@ -436,31 +436,55 @@ function orientXform(def, rot, mirror, pw, ph) {
 /* 在 ctx 上按朝向整图绘制 im(每格 s 像素, 网格偏移 c0,r0)
  * def._fitImg: 图片等比缩放到形状外接框内(contain) —— 两维都不超过
  * 对应边长的最大缩放, 框内居中; 用于 camp 单位等非网格比图片 */
-function drawOriented(ctx, def, rot, mirror, im, s, c0, r0) {
-  const fit = !!(def && def._fitImg);
-  let pw, ph, ddx = 0, ddy = 0, dw = 0, dh = 0;
-  if (fit) {
-    const cs = Array.isArray(def.cells) ? def.cells : def.base;
-    pw = Math.max(...cs.map(c => c[1])) + 1;   // 外接框宽(格)
-    ph = Math.max(...cs.map(c => c[0])) + 1;   // 外接框高(格)
-    const k = Math.min(pw * s / im.width, ph * s / im.height);
-    dw = im.width * k; dh = im.height * k;
-    ddx = (pw * s - dw) / 2; ddy = (ph * s - dh) / 2;
-  } else {
-    pw = Math.round(im.width / PCELL);
-    ph = Math.round(im.height / PCELL);
+/* _gw 兜底: OBJECTS 条目经任何路径重建都可能丢 —— 从 camp 定义回填 */
+function ensureGw(def) {
+  if (def && def._gw == null && def.key && window.ModModern
+      && ModModern.unitByKey) {
+    const u = ModModern.unitByKey(def.key);
+    def._gw = (u && u.grid_width) || 45;
   }
+  return (def && def._gw) || PCELL;
+}
+
+function drawOriented(ctx, def, rot, mirror, im, s, c0, r0) {
+  /* 缩放: 图片载入时已按 grid_width 预缩放到 CELL 像素/格(_pre);
+   * 未预缩放的旧图回落密度(_gw/PCELL) */
+  const pc = im._pre ? CELL : ensureGw(def);
+  const pw = im.width / pc, ph = im.height / pc;
   const t = orientXform(def, rot, mirror, pw, ph);
+  const W0 = pw * s, H0 = ph * s;
+  const off = (def && (def.offset || def._off)) || [0, 0];
+  /* 锚点 = shape 变换后外接框左上((c0,r0) 格, transformCells 已归一化,
+   * 旋转/镜像后不变)。图片 bbox 左上 = 锚点 + offset:
+   * 先求无平移时图片 bbox 的 min, 再解出局部平移 (ddx, ddy) */
+  let minX = Infinity, minY = Infinity;
+  for (const [cx, cy] of [[0, 0], [W0, 0], [0, H0], [W0, H0]]) {
+    minX = Math.min(minX, t.a * cx + t.c * cy);
+    minY = Math.min(minY, t.b * cx + t.d * cy);
+  }
+  const det = t.a * t.d - t.b * t.c;
+  const Tx = (off[0] - t.e) * s - minX;
+  const Ty = (off[1] - t.f) * s - minY;
+  const ddx = Math.abs(det) < 1e-9 ? 0 : (t.d * Tx - t.c * Ty) / det;
+  const ddy = Math.abs(det) < 1e-9 ? 0 : (t.a * Ty - t.b * Tx) / det;
+  if (!drawOriented._logged) drawOriented._logged = new Set();
+  const dbgKey = (def && def.key) + '|' + pc + '|' + im.width + 'x' + im.height;
+  if (!drawOriented._logged.has(dbgKey)) {
+    drawOriented._logged.add(dbgKey);
+    console.log('[drawOriented]', def ? (def.key || def.name) : '(无def)',
+      '_gw=' + (def && def._gw), '图=' + im.width + 'x' + im.height,
+      '→ ' + pw.toFixed(2) + 'x' + ph.toFixed(2) + ' 格');
+  }
   ctx.save();
   ctx.transform(t.a, t.b, t.c, t.d, (c0 + t.e) * s, (r0 + t.f) * s);
-  if (fit) ctx.drawImage(im, 0, 0, im.width, im.height, ddx, ddy, dw, dh);
-  else ctx.drawImage(im, 0, 0, im.width, im.height, 0, 0, pw * s, ph * s);
+  ctx.drawImage(im, 0, 0, im.width, im.height, ddx, ddy, W0, H0);
   ctx.restore();
 }
 
 /* 变换后图像包围盒(像素, 含归一化平移), 用于画布内居中 */
 function orientBBox(def, rot, mirror, im, s) {
-  const pw = Math.round(im.width / PCELL), ph = Math.round(im.height / PCELL);
+  const pc = ensureGw(def);
+  const pw = Math.round(im.width / pc), ph = Math.round(im.height / pc);
   const t = orientXform(def, rot, mirror, pw, ph);
   const W0 = pw * s, H0 = ph * s;
   const cs = [[0, 0], [W0, 0], [0, H0], [W0, H0]]
@@ -476,6 +500,7 @@ class AObject {
   constructor(def) {
     this.key = def.key; this.name = def.name; this.base = def.cells;
     this._fitImg = !!def._fitImg;   // 图片自适应形状外接框(召唤/部署保留)
+    this._gw = def._gw;             // 图片像素/格(grid_width)
     this.rot = 0; this.mirror = 0;
     this.r = null; this.c = null; this.placed = false;
     this.hits = new Set();
@@ -817,7 +842,25 @@ function loadImgs(cb) {
     }
     const im = new Image();
     IMG[d.key] = im;   // 先入表(防同步 onload 竞态)
-    im.onload = () => { if (im.naturalWidth) finish(); else tryImg(d, ps, i + 1); };
+    im.onload = () => {
+      if (!im.naturalWidth) { tryImg(d, ps, i + 1); return; }
+      /* 载入即预缩放: grid_width 像素/格 → CELL 像素/格(不等到放置时) */
+      const gw = d._gw || 45;
+      if (Math.abs(gw - CELL) > 0.01) {
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(im.width * CELL / gw);
+        cv.height = Math.round(im.height * CELL / gw);
+        cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+        cv._pre = true;   // 标记已预缩放(每格=CELL)
+        /* canvas 没有 complete/naturalWidth —— 补上, 否则所有
+         * im.complete && im.naturalWidth 守卫失效 → 落回色块分支 */
+        cv.complete = true;
+        cv.naturalWidth = cv.width;
+        cv.naturalHeight = cv.height;
+        IMG[d.key] = cv;
+      }
+      finish();
+    };
     im.onerror = () => tryImg(d, ps, i + 1);
     im.src = ps[i];
   };
@@ -1008,6 +1051,66 @@ class Game {
     const txt = lines.join('\n');
     const pre = p.querySelector('pre');
     if (pre.textContent !== txt) pre.textContent = txt;   // 变化才重写(省 CPU)
+    this._debugBoxes();
+  }
+
+  /* P 调试: 给已渲染图片描红框, 控制台输出图片矩形(画布内)、
+   * 形状中心/图片中心(核对: 图片中心 = 形状中心 + offset)与
+   * 海图原点(0,0 格左上角)的页面坐标 */
+  _debugBoxes() {
+    const cv = this.mineC;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    const rect = cv.getBoundingClientRect();
+    const lines = [];
+    for (const o of (this.myObjs || [])) {
+      if (!o || !o.placed) continue;
+      const def = OBJECTS.find(d => d.key === o.key);
+      const im = IMG[o.key];
+      if (!def || !im || !im.complete || !im.naturalWidth) continue;
+      const pc = im._pre ? CELL : ensureGw(def);
+      const pw = im.width / pc, ph = im.height / pc;
+      const t = orientXform(def, o.rot, o.mirror, pw, ph);
+      const cs = Array.isArray(def.cells) ? def.cells : def.base;
+      const bw = (Math.max(...cs.map(c => c[1])) + 1) * CELL;
+      const bh = (Math.max(...cs.map(c => c[0])) + 1) * CELL;
+      const off = (def.offset || def._off) || [0, 0];
+      const W0 = pw * CELL, H0 = ph * CELL;
+      let minX = Infinity, minY = Infinity;
+      for (const [cx, cy] of [[0, 0], [W0, 0], [0, H0], [W0, H0]]) {
+        minX = Math.min(minX, t.a * cx + t.c * cy);
+        minY = Math.min(minY, t.b * cx + t.d * cy);
+      }
+      const det = t.a * t.d - t.b * t.c;
+      const Tx = (off[0] - t.e) * CELL - minX;
+      const Ty = (off[1] - t.f) * CELL - minY;
+      const ddx = Math.abs(det) < 1e-9 ? 0 : (t.d * Tx - t.c * Ty) / det;
+      const ddy = Math.abs(det) < 1e-9 ? 0 : (t.a * Ty - t.b * Tx) / det;
+      const corner = ([c, r]) => [t.a * c + t.c * r + t.e * CELL + o.c * CELL,
+        t.b * c + t.d * r + t.f * CELL + o.r * CELL];
+      const ps = [[ddx, ddy], [ddx + W0, ddy],
+        [ddx, ddy + H0], [ddx + W0, ddy + H0]].map(corner);
+      const X = Math.min(...ps.map(p => p[0]));
+      const Y = Math.min(...ps.map(p => p[1]));
+      const W = Math.max(...ps.map(p => p[0])) - X;
+      const H = Math.max(...ps.map(p => p[1])) - Y;
+      ctx.strokeStyle = 'red';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(X, Y, W, H);
+      const scx = o.c * CELL + bw / 2, scy = o.r * CELL + bh / 2;
+      lines.push(o.key + ' 图像矩形: 画布内 (' + Math.round(X) + ','
+        + Math.round(Y) + ') 尺寸 ' + Math.round(W) + 'x' + Math.round(H)
+        + ' | 形状中心 (' + Math.round(scx) + ',' + Math.round(scy)
+        + ') 图片中心 (' + Math.round(X + W / 2) + ',' + Math.round(Y + H / 2)
+        + ') offset (' + (off[0] || 0) + ',' + (off[1] || 0) + ')'
+        + ' | 海图原点(0,0格左上) 页面坐标: ('
+        + Math.round(rect.left) + ',' + Math.round(rect.top) + ')');
+    }
+    const sig = lines.join('|');
+    if (sig !== this._dbgBoxSig) {
+      this._dbgBoxSig = sig;
+      if (lines.length) console.log('[P调试] ' + lines.join('\n[P调试] '));
+    }
   }
 
   /* ---------- 模组管理器: 图标/名称/详情 + 勾选启用 ---------- */
@@ -1045,6 +1148,11 @@ class Game {
     if (this.phase !== 'deploy') return;
     const o = this.myObjs.find(x => x.key === key);
     if (!o) return;
+    /* 已摆放的再拖出: 旧摆放立即消失(防同时出现俩) */
+    if (o.placed) {
+      o.placed = false; o.r = null; o.c = null;
+      this._drawDock();
+    }
     this.dragging = { obj: o };
     this.ghost = null;
     this._dragFrom = null;            // 从坞里拿: 无原位
@@ -1059,20 +1167,22 @@ class Game {
     const cells = transformCells(o.base, o.rot, o.mirror);
     const th = Math.max(...cells.map(p => p[0])) + 1;
     const tw = Math.max(...cells.map(p => p[1])) + 1;
-    // 画布取 3x3(最大朝向包围盒), 变换后图形按 bbox 居中, 不裁切
-    const S = 3 * CELL;
+    const def = OBJECTS.find(d => d.key === o.key);
+    const im = IMG[o.key];
+    /* 画布覆盖 shape 与图片(按密度折算的占格)的较大者, 不截断 */
+    const gw = ensureGw(def);
+    const iw = im && im.complete && im.naturalWidth ? im.width / gw : 0;
+    const ih = im && im.complete && im.naturalWidth ? im.height / gw : 0;
+    const S = Math.ceil(Math.max(3, tw, th, iw, ih) + 2) * CELL;
     const div = document.createElement('canvas');
     div.width = S; div.height = S;
     div.id = 'dragGhost';
     div.style.cssText = 'position:fixed;z-index:99;pointer-events:none;'
       + 'opacity:0.85;transform:translate(-50%,-50%);left:-999px;top:-999px;';
     const g = div.getContext('2d');
-    const def = OBJECTS.find(d => d.key === o.key);
-    const im = IMG[o.key];
     if (im && im.complete && im.naturalWidth) {
-      // 变换后包围盒居中绘制(按图像自身网格归一化, 不裁切)
-      const bb = orientBBox(def, o.rot, o.mirror, im, CELL);
-      const ox = S / 2 - bb.bw / 2, oy = S / 2 - bb.bh / 2;
+      // 形状外接框居中(其中心=画布中心=指针); 图片按密度居中于形状中心
+      const ox = S / 2 - tw * CELL / 2, oy = S / 2 - th * CELL / 2;
       g.save();
       g.translate(ox, oy);
       drawOriented(g, def, o.rot, o.mirror, im, CELL, 0, 0);
@@ -1817,7 +1927,15 @@ class Game {
       return;
     }
     const im = IMG[key];
-    const base = OBJECTS.find(d => d.key === key).cells;
+    const def = OBJECTS.find(d => d.key === key);
+    /* 密度兜底: OBJECTS 条目经任何路径重建都可能丢 _gw ——
+     * 绘制前从 camp 定义(grid_width)回填, 无定义默认 45 */
+    if (def && def._gw == null) {
+      const u = (window.ModModern && ModModern.unitByKey)
+        ? ModModern.unitByKey(key) : null;
+      def._gw = (u && u.grid_width) || 45;
+    }
+    const base = def ? def.cells : null;
     const cells = transformCells(base, rot, mirror);
     if (alpha != null) ctx.globalAlpha = alpha;
     if (im && im.complete && im.naturalWidth) {
@@ -2144,10 +2262,11 @@ class Game {
       const s = Math.min(cv.width / 3, cv.height / 3);   // 每格像素(缩略)
       if (im && im.complete && im.naturalWidth) {
         const rot = o ? o.rot : 0, mir = o ? o.mirror : 0;
-        // 整图仿射(按图像自身网格归一化), 包围盒居中不裁切
-        const bb = orientBBox(d, rot, mir, im, s);
-        const ox = cv.width / 2 - bb.bw / 2;
-        const oy = cv.height / 2 - bb.bh / 2;
+        // 形状外接框居中(其中心=图片框区域中心); 图片按密度居中于形状中心
+        const tw = Math.max(...d.cells.map(c => c[1])) + 1;
+        const th = Math.max(...d.cells.map(c => c[0])) + 1;
+        const ox = cv.width / 2 - tw * s / 2;
+        const oy = cv.height / 2 - th * s / 2;
         ctx.save();
         ctx.translate(ox, oy);
         drawOriented(ctx, d, rot, mir, im, s, 0, 0);

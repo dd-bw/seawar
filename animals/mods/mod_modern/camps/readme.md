@@ -62,6 +62,8 @@ mod.js 的装载链保证顺序，不会丢失）：
 | `units[].shape` | 占地，相对格坐标 `[[r,c],…]`（[0,0] 起） |
 | `units[].place` | **摆放要求**：`'sea'` 全格落海 / `'land'` 全格落陆 / `'both'` 海陆均可（缺省）/ `'balanced'` 跨海陆（足印须同时含海格与陆格）。由 load.js 包裹 `Core.canPlace` 强制执行，摆放预览红绿与提交判定同源 |
 | `units[].img` | 单位图片文件名（img/ 下）；省略则按**文件内 id** 推导（`A_m1` → `m1.png`），组合 id 不影响推导（内部记 `_fileId`） |
+| `units[].grid_width` | 图片里**多少像素对应一格**；不填默认 45。载入时预缩放到 CELL 像素/格（密度缩放基准） |
+| `units[].offset` | 图片平移 `[x,y]`（单位：格，正=向右下、负=向左上，默认 `[0,0]`）。棋盘上图片**左上角对齐**形状外接框后按此平移；物体坞/拖拽缩略图则按形状中心摆放，不用 offset |
 | `units[].traits` | 特性文案；含「部署：XXX」时确认部署自动追加名为 XXX 的隐藏单位（通用于任意阵营） |
 | `units[].stats` | `{ armor 重甲, pierce 破甲, stealth 隐身 }`，区域攻击结算用 |
 | `units[].patterns[]` | 攻击/侦查图案 `{ name, type:'attack'\|'recon', w, h }` |
