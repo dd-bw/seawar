@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-131c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-142';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -241,7 +241,9 @@ async function _modsBoot(forcedDirs) {
     OBJECTS.length = 0;   // const 数组: 替换内容(引用不变)
     for (const d of src)
       OBJECTS.push({ key: d.key, name: d.label, cells: d.cells,
-        _adj: d.adj, img: d.img, _fitImg: d._fitImg, _gw: d._gw });
+        _adj: d.adj, img: d.img, _fitImg: d._fitImg, _gw: d._gw,
+        _off: d._off, dock_img: d.dock_img, dock_rate: d.dock_rate,
+        dock_offset: d.dock_offset });
   }
   /* 快照物体基线(必须在填充之后): 基线=本次装配填充后的物体表 ——
    * 热应用复位(_resetUIForMods 9c)还原到这份基线。
@@ -446,27 +448,49 @@ function ensureGw(def) {
   return (def && def._gw) || PCELL;
 }
 
-function drawOriented(ctx, def, rot, mirror, im, s, c0, r0) {
+function drawOriented(ctx, def, rot, mirror, im, s, c0, r0, center) {
   /* 缩放: 图片载入时已按 grid_width 预缩放到 CELL 像素/格(_pre);
    * 未预缩放的旧图回落密度(_gw/PCELL) */
   const pc = im._pre ? CELL : ensureGw(def);
   const pw = im.width / pc, ph = im.height / pc;
   const t = orientXform(def, rot, mirror, pw, ph);
   const W0 = pw * s, H0 = ph * s;
-  const off = (def && (def.offset || def._off)) || [0, 0];
+  const _o = def && (def.offset || def._off);
+  const off = Array.isArray(_o) ? _o : [0, 0];
   /* 锚点 = shape 变换后外接框左上((c0,r0) 格, transformCells 已归一化,
    * 旋转/镜像后不变)。图片 bbox 左上 = 锚点 + offset:
    * 先求无平移时图片 bbox 的 min, 再解出局部平移 (ddx, ddy) */
-  let minX = Infinity, minY = Infinity;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [cx, cy] of [[0, 0], [W0, 0], [0, H0], [W0, H0]]) {
     minX = Math.min(minX, t.a * cx + t.c * cy);
+    maxX = Math.max(maxX, t.a * cx + t.c * cy);
     minY = Math.min(minY, t.b * cx + t.d * cy);
+    maxY = Math.max(maxY, t.b * cx + t.d * cy);
   }
   const det = t.a * t.d - t.b * t.c;
-  const Tx = (off[0] - t.e) * s - minX;
-  const Ty = (off[1] - t.f) * s - minY;
-  const ddx = Math.abs(det) < 1e-9 ? 0 : (t.d * Tx - t.c * Ty) / det;
-  const ddy = Math.abs(det) < 1e-9 ? 0 : (t.a * Ty - t.b * Tx) / det;
+  /* shape 变换后外接框(格): 旋转/镜像后尺寸不变 */
+  const cs = Array.isArray(def && def.cells) ? def.cells
+    : (Array.isArray(def && def.base) ? def.base
+      : (Array.isArray(def && def.shape) ? def.shape : [[0, 0]]));
+  let tw = 0, th = 0;
+  for (const [r, c] of cs) {
+    tw = Math.max(tw, c + 1); th = Math.max(th, r + 1);
+  }
+  let ddx, ddy;
+  if (center) {
+    /* 均坞/缩略图: 图片中心 = shape 外接框中心(热点中心)
+     * 旋转/镜像后外接框宽高互换, 用 |t| 组合变换后尺寸 */
+    const tw2 = Math.abs(t.a) * tw + Math.abs(t.c) * th;
+    const th2 = Math.abs(t.b) * tw + Math.abs(t.d) * th;
+    ddx = t.a * ((tw2 / 2 - t.e) * s) + t.b * ((th2 / 2 - t.f) * s) - W0 / 2;
+    ddy = t.c * ((tw2 / 2 - t.e) * s) + t.d * ((th2 / 2 - t.f) * s) - H0 / 2;
+  } else {
+    /* 棋盘: 图片 bbox 左上 = 锚点 + offset(格) */
+    const Tx = (off[0] - t.e) * s - minX;
+    const Ty = (off[1] - t.f) * s - minY;
+    ddx = Math.abs(det) < 1e-9 ? 0 : (t.d * Tx - t.c * Ty) / det;
+    ddy = Math.abs(det) < 1e-9 ? 0 : (t.a * Ty - t.b * Tx) / det;
+  }
   if (!drawOriented._logged) drawOriented._logged = new Set();
   const dbgKey = (def && def.key) + '|' + pc + '|' + im.width + 'x' + im.height;
   if (!drawOriented._logged.has(dbgKey)) {
@@ -836,7 +860,7 @@ function loadImgs(cb) {
    * 同一条路径, 无 CORS 问题, 也不产生多余的失败请求 */
   const tryImg = (d, ps, i) => {
     if (i >= ps.length) {
-      failed.push(d.name);
+      if (!d._silent) failed.push(d.name);
       finish();
       return;
     }
@@ -865,6 +889,15 @@ function loadImgs(cb) {
     im.src = ps[i];
   };
   for (const d of OBJECTS) tryImg(d, paths(d), 0);
+  /* dock_img: 物体坞专用图(可选) —— 载入到 IMG[key::dock],
+   * 失败静默回退主图; 不做密度预缩放(坞里按自然尺寸 × dock_rate) */
+  for (const d of OBJECTS) {
+    if (!d.dock_img) continue;
+    left++;
+    tryImg({ key: d.key + '::dock', name: d.dock_img, img: d.dock_img,
+      _gw: CELL, _silent: true }, paths({ img: d.dock_img,
+      name: d.dock_img }), 0);
+  }
   /* 苍蝇图: 属于 fly_mod 模组, 仅在 fly_mod 已装配时从其 img/ 加载
    * (与 M.imgBase 同规则: modBase + 目录名 + img/) */
   const flyD = { key: 'fly', name: '苍蝇' };
@@ -1185,7 +1218,7 @@ class Game {
       const ox = S / 2 - tw * CELL / 2, oy = S / 2 - th * CELL / 2;
       g.save();
       g.translate(ox, oy);
-      drawOriented(g, def, o.rot, o.mirror, im, CELL, 0, 0);
+      drawOriented(g, def, o.rot, o.mirror, im, CELL, 0, 0, true);
       g.restore();
     } else {
       const ox = S / 2 - tw * CELL / 2, oy = S / 2 - th * CELL / 2;
@@ -2260,16 +2293,26 @@ class Game {
       const im = IMG[d.key];
       ctx.globalAlpha = o && o.placed ? 0.25 : 1;
       const s = Math.min(cv.width / 3, cv.height / 3);   // 每格像素(缩略)
-      if (im && im.complete && im.naturalWidth) {
-        const rot = o ? o.rot : 0, mir = o ? o.mirror : 0;
-        // 形状外接框居中(其中心=图片框区域中心); 图片按密度居中于形状中心
-        const tw = Math.max(...d.cells.map(c => c[1])) + 1;
-        const th = Math.max(...d.cells.map(c => c[0])) + 1;
-        const ox = cv.width / 2 - tw * s / 2;
-        const oy = cv.height / 2 - th * s / 2;
+      const rot = o ? o.rot : 0, mir = o ? o.mirror : 0;
+      const rate = d.dock_rate || 1;
+      const dOff = d.dock_offset || [0, 0];
+      const dockImg = IMG[d.key + '::dock'];
+      const dim = dockImg && dockImg.complete && dockImg.naturalWidth
+        ? dockImg : im;
+      if (dim && dim.complete && dim.naturalWidth) {
+        /* 图片中心 = 图标中心 + dock_offset(px); 跟随旋转/镜像 */
+        const pc = dim._pre ? CELL : ensureGw(d);
+        const w = dim === dockImg
+          ? dim.width * rate                        // dock_img: 自然尺寸 × 倍率
+          : dim.width / pc * s * rate;              // 主图: 密度缩放 × 倍率
+        const h = dim === dockImg
+          ? dim.height * rate
+          : dim.height / pc * s * rate;
+        const t = orientXform(d, rot, mir, 1, 1);   // 只取线性部分(旋转/镜像)
         ctx.save();
-        ctx.translate(ox, oy);
-        drawOriented(ctx, d, rot, mir, im, s, 0, 0);
+        ctx.translate(cv.width / 2 + dOff[0], cv.height / 2 + dOff[1]);
+        ctx.transform(t.a, t.b, t.c, t.d, 0, 0);
+        ctx.drawImage(dim, -w / 2, -h / 2, w, h);
         ctx.restore();
       } else {
         ctx.fillStyle = '#b07a3f';
@@ -2355,27 +2398,47 @@ class Game {
   }
 
   /* ==================== 六、玩家面板 ==================== */
+  /* 海图自动排布(两模式共用): 每行 = 列数张海图, 多余换行往下排。
+   * 统一 grid 布局: display 显式覆盖 #players CSS 里的 flex, 列数即时生效 */
+  _applyBoardGrid(wrap, gap) {
+    if (!wrap) return { per: 1, avail: 0, need: 0 };
+    const avail = Math.max(600, (document.documentElement.clientWidth
+      || window.innerWidth || 600) - 40);
+    const need = A_BOARD * CELL + 50;   // 板宽 + 间距余量
+    const per = Math.max(1, Math.floor(avail / need));
+    wrap.style.display = 'grid';
+    wrap.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0,1fr))';
+    wrap.style.justifyContent = 'start';
+    wrap.style.gap = gap + 'px';
+    /* 面板占满格位且恰好包住海图: maxWidth 计入左右内边距(40px) */
+    for (const box of wrap.querySelectorAll('.boardbox')) {
+      box.style.width = '100%';
+      box.style.maxWidth = A_BOARD * CELL + 40 + 'px';
+      box.style.boxSizing = 'border-box';
+    }
+    /* 画布随白框收缩(窄屏不溢出) */
+    for (const cv of wrap.querySelectorAll('canvas')) {
+      cv.style.maxWidth = '100%';
+      cv.style.height = 'auto';
+    }
+    return { per, avail, need };
+  }
+
   _layoutGrid() {
     const wrap = $('players');
     if (!wrap) return;
-    /* 视口宽度: 缩放/窗口变化都准确, 面板隐藏时也有效
-     * (playersWrap 隐藏时 clientWidth=0 会误判成一排一个) */
-    const avail = Math.max(600, (document.documentElement.clientWidth
-      || window.innerWidth || 600) - 40);
-    /* 按网页宽度尽可能一排多图; 每板预留 50px 间距,
-     * 保证 emoji 环等贴边元素不与相邻海图挤压 */
-    const need = A_BOARD * CELL + 50;
-    const per = Math.max(1, Math.floor(avail / need));
-    wrap.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0,1fr))';
-    wrap.style.justifyContent = 'start';
+    const { per, avail, need } = this._applyBoardGrid(wrap, 44);
     console.log('[layout] 海图网格: 可用=' + avail + 'px 每板=' + need
       + 'px 列数=' + per);
     /* 网页宽度/缩放变化即时刷新布局(缩小也适应) */
     if (typeof window !== 'undefined' && !window._lgResizeBound) {
       window._lgResizeBound = true;
       window.addEventListener('resize', () => {
-        if (window.game && typeof window.game._layoutGrid === 'function')
+        if (window.game && typeof window.game._layoutGrid === 'function') {
           window.game._layoutGrid();
+          if (typeof window.game.drawAll === 'function')
+            window.game.drawAll();   // 列数变了: emoji 环等贴板组件随位刷新
+        }
       });
     }
   }
@@ -2875,17 +2938,12 @@ class Game {
   _hsPanel() {
     const bd = $('boards');
     let wrap = $('hsWrap');
-    const need = A_BOARD * CELL + 50;
-    const avail = Math.max(600, (document.documentElement.clientWidth
-      || window.innerWidth || 600) - 40);
-    const per = Math.max(1, Math.floor(avail / need));
     if (!wrap) {
       wrap = document.createElement('div');
       wrap.id = 'hsWrap';
-      wrap.style.cssText = 'display:grid;gap:44px;justify-content:start;'
-        + 'align-items:flex-start;padding:8px;';
+      wrap.style.padding = '8px';
     }
-    wrap.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0,1fr))';
+    const { per, avail, need } = this._applyBoardGrid(wrap, 44);
     console.log('[hsLayout] 轮战海图网格: 可用=' + avail + 'px 每板='
       + need + 'px 列数=' + per);
     /* 网页宽度/缩放变化即时刷新(仅改列数, 不重建板子) */
@@ -2894,20 +2952,17 @@ class Game {
       window.addEventListener('resize', () => {
         const w2 = document.getElementById('hsWrap');
         if (!w2 || !window.game || !window.game.hs) return;
-        const a2 = Math.max(600,
-          (document.documentElement.clientWidth
-            || window.innerWidth || 600) - 40);
-        const p2 = Math.max(1, Math.floor(a2
-          / (A_BOARD * CELL + 50)));
-        w2.style.gridTemplateColumns = 'repeat(' + p2
-          + ', minmax(0,1fr))';
-        console.log('[hsLayout] 缩放重排: 列数=' + p2);
+        window.game._applyBoardGrid(w2, 44);
+        window.game.drawAll();   // 列数变了: emoji 环等贴板组件随位刷新
+        console.log('[hsLayout] 缩放重排: 列数='
+          + w2.style.gridTemplateColumns.match(/\d+/) [0]);
       });
     }
     wrap.innerHTML = '';
     this.hs.boards = [];
     for (const P of this.hs.order) {
       const box = document.createElement('div');
+      box.className = 'boardbox';   // 统一由 _applyBoardGrid 约束宽度
       box.style.cssText = 'text-align:center;position:relative;'
         + 'padding:22px 20px 24px;';
       const t = document.createElement('div');
