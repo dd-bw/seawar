@@ -148,6 +148,7 @@ M.finalize = function () {
             if (!u.hidden) {
                 objs.push({ key: u.id, name: u.id, label: u.name, img: u.img,
                     place: u.place, shape: u.shape, adj: [0, 0],
+                    _gw: u.grid_width || 45, _off: u.offset || [0, 0],
                     _fitImg: true });
                 rules.layers[u.id] = { layers: ['lower'],
                     pick: [{ if: { always: true }, layer: 'lower' }],
@@ -161,7 +162,8 @@ M.finalize = function () {
                 if (acc.hidden) continue;
                 objs.push({ key: acc.id, name: acc.id, label: acc.name,
                     img: acc.img, place: acc.place, shape: acc.shape,
-                    adj: [0, 0], _fitImg: true });
+                    adj: [0, 0], _gw: acc.grid_width || 45,
+                    _off: acc.offset || [0, 0], _fitImg: true });
                 rules.layers[acc.id] = { layers: ['lower'],
                     pick: [{ if: { always: true }, layer: 'lower' }],
                     fallback: 'reject' };
@@ -183,7 +185,7 @@ M.finalize = function () {
                 for (const o of C.objects.filter(d => d.placeable !== false))
                     OBJECTS.push({ key: o.name, name: o.label,
                         cells: o.shape, _adj: o.adj, img: o.img,
-                        _fitImg: o._fitImg });
+                        _gw: o._gw, _off: o._off, _fitImg: o._fitImg });
             }
         } catch (e) {}
     }
@@ -376,7 +378,8 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                 const squadObj = new AObjectClass({
                     key: sum.id, name: sum.name, cells: sum.shape,
                     _adj: [0, 0], img: sum.img ? M.imgBase() + sum.img
-                        : M.unitImg(sum), _fitImg: true
+                        : M.unitImg(sum), _gw: sum.grid_width || 45,
+                    _off: sum.offset || [0, 0], _fitImg: true
                 });
                 squadObj.traitsStr = sum.traits;
                 squadObj.patterns = sum.patterns;
@@ -398,6 +401,8 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                         name: o.name || (u && u.name) || o.key,
                         cells: (u && u.shape) || o.base || [[0, 0]],
                         _adj: [0, 0], _fitImg: o._fitImg,
+                        _gw: o._gw || (u && u.grid_width) || 45,
+                        _off: o._off || (u && u.offset) || [0, 0],
                         img: o._img
                             || ((u && u.img) ? M.imgBase() + u.img
                                 : M.unitImg({ id: o.key })) });

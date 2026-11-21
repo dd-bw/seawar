@@ -10,7 +10,9 @@
  *       stats   { armor 重甲, pierce 破甲, stealth 隐身 };
  *       patterns 攻击/侦查图案 { name, type:'attack'|'recon', w, h };
  *       desc    军火库详情; hidden true=不入军火库(「部署:」召唤单位);
- *       img     图片文件名(在 mod_modern/img/ 下), 省略取 id 推导 */
+ *       img     图片文件名(在 mod_modern/img/ 下), 省略取 id 推导;
+ *       grid_width 图片里多少像素对应一格(默认 45), 密度绘制基准;
+ *       offset    图片平移 [x,y] (单位: 格, 正=右下/负=左上, 默认 [0,0]) */
 window.ModModern.registerCamp('A', {
     name: '阵营 A',
     icon: 'A.png',
@@ -18,7 +20,7 @@ window.ModModern.registerCamp('A', {
         { id: 'A_m1', place: 'land', name: 'M1艾布拉姆斯', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]],
           traits: '重甲III', stats: { armor: 3, pierce: 0, stealth: 0 },
           patterns: [ { name: '3x3伤害', type: 'attack', w: 3, h: 3 } ],
-          desc: '主战坦克。', img: 'm1.png' },
+          desc: '主战坦克。', img: 'm1-h.png', grid_width:501},
         { id: 'A_f35', place: 'both', name: 'F35闪电II', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,1]],
           traits: '隐身IV', stats: { armor: 0, pierce: 0, stealth: 4 },
           patterns: [ { name: '2x4伤害', type: 'attack', w: 4, h: 2 },
