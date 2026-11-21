@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-147';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-148';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -2406,21 +2406,26 @@ class Game {
       || window.innerWidth || 600) - 40);
     const need = A_BOARD * CELL + 50;   // 板宽 + 间距余量
     const per = Math.max(1, Math.floor(avail / need));
-    wrap.style.display = 'grid';
+    /* 被有意隐藏的容器(如部署期的轮战多板 hsWrap)只更新列数,
+     * 不强行把 display 改回 grid —— 否则缩放窗口会凭空亮出该隐藏的海图 */
+    const hidden = wrap.style.display === 'none';
+    if (!hidden) {
+      wrap.style.display = 'grid';
+      wrap.style.justifyContent = 'start';
+      wrap.style.gap = gap + 'px';
+      /* 面板占满格位且恰好包住海图: maxWidth 计入左右内边距(40px) */
+      for (const box of wrap.querySelectorAll('.boardbox')) {
+        box.style.width = '100%';
+        box.style.maxWidth = A_BOARD * CELL + 40 + 'px';
+        box.style.boxSizing = 'border-box';
+      }
+      /* 画布随白框收缩(窄屏不溢出) */
+      for (const cv of wrap.querySelectorAll('canvas')) {
+        cv.style.maxWidth = '100%';
+        cv.style.height = 'auto';
+      }
+    }
     wrap.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0,1fr))';
-    wrap.style.justifyContent = 'start';
-    wrap.style.gap = gap + 'px';
-    /* 面板占满格位且恰好包住海图: maxWidth 计入左右内边距(40px) */
-    for (const box of wrap.querySelectorAll('.boardbox')) {
-      box.style.width = '100%';
-      box.style.maxWidth = A_BOARD * CELL + 40 + 'px';
-      box.style.boxSizing = 'border-box';
-    }
-    /* 画布随白框收缩(窄屏不溢出) */
-    for (const cv of wrap.querySelectorAll('canvas')) {
-      cv.style.maxWidth = '100%';
-      cv.style.height = 'auto';
-    }
     return { per, avail, need };
   }
 
