@@ -295,6 +295,38 @@ function showArmory(ov, campId, gameInstance, onComplete) {
 
     const render = () => {
         gridArea.innerHTML = '';
+
+        // 单例飘窗：所有卡片共用同一个，避免同时出现多个
+        if (!window._armoryTooltip) {
+            window._armoryTooltip = document.createElement('div');
+            window._armoryTooltip.style.cssText = 'display:none;opacity:0;transition:opacity .15s;position:fixed;z-index:10000;background:rgba(0,0,0,0.95);border:2px solid #4CAF50;color:#ccc;padding:20px;border-radius:8px;width:320px;font-size:18px;text-align:left;white-space:pre-wrap;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,0.8);';
+            document.body.appendChild(window._armoryTooltip);
+        }
+        const tooltip = window._armoryTooltip;
+        let hideTimer = null;
+        const placeAt = (x, y) => {
+            const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
+            let tx = Math.min(Math.max(8, x + 12), window.innerWidth - w - 8);
+            let ty = Math.min(Math.max(8, y + 12), window.innerHeight - h - 8);
+            tooltip.style.left = tx + 'px';
+            tooltip.style.top = ty + 'px';
+        };
+        const showTooltip = (u) => {
+            tooltip.innerHTML = `<b style="color:#fff;font-size:22px;">${u.name}:</b><br><br>${u.desc}`;
+            tooltip.dataset.card = u.id;
+            tooltip.style.display = 'block';
+            tooltip.style.opacity = '1';
+        };
+        const hideTooltip = (cardId) => {
+            if (tooltip.dataset.card !== cardId) return;   // 已被另一张卡片接管
+            tooltip.style.opacity = '0';
+            hideTimer = setTimeout(() => {
+                hideTimer = null;
+                tooltip.style.display = 'none';
+                tooltip.dataset.card = '';
+            }, 150);
+        };
+
         units.forEach(u => {
             if (u.hidden) return;                 // 隐藏单位不出军火库
             const isSelected = selectedIds.includes(u.id);
@@ -313,46 +345,14 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                 <div style="font-size:18px;color:#e67e22;font-weight:bold;margin-top:8px;">${u.traits}</div>
             `;
 
-            // 单例飘窗：所有卡片共用同一个，避免同时出现多个
-            if (!window._armoryTooltip) {
-                window._armoryTooltip = document.createElement('div');
-                window._armoryTooltip.style.cssText = 'display:none;position:fixed;z-index:10000;background:rgba(0,0,0,0.95);border:2px solid #4CAF50;color:#ccc;padding:20px;border-radius:8px;width:320px;font-size:18px;text-align:left;white-space:pre-wrap;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,0.8);';
-                document.body.appendChild(window._armoryTooltip);
-            }
-            const tooltip = window._armoryTooltip;
-            const placeTooltip = (rc) => {
-                const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
-                const x = Math.min(Math.max(8, rc.left), window.innerWidth - w - 8);
-                let y = rc.bottom + 10;
-                if (y + h > window.innerHeight - 8)
-                    y = Math.max(8, rc.top - h - 10);
-                tooltip.style.left = x + 'px';
-                tooltip.style.top = y + 'px';
-            };
-            let showTimer = null, hideTimer = null;
-            card.onmouseenter = () => {
+            card.onmouseenter = (e) => {
                 clearTimeout(hideTimer);
                 hideTimer = null;
-                tooltip.innerHTML = `<b style="color:#fff;font-size:22px;">${u.name}:</b><br><br>${u.desc}`;
-                tooltip.dataset.card = u.id;
-                if (tooltip.style.display === 'block') {
-                    placeTooltip(card.getBoundingClientRect());
-                } else {
-                    showTimer = setTimeout(() => {
-                        showTimer = null;
-                        tooltip.style.display = 'block';
-                        placeTooltip(card.getBoundingClientRect());
-                    }, 500);
-                }
+                showTooltip(u);
+                placeAt(e.clientX, e.clientY);
             };
             card.onmouseleave = () => {
-                clearTimeout(showTimer);
-                showTimer = null;
-                hideTimer = setTimeout(() => {
-                    hideTimer = null;
-                    tooltip.style.display = 'none';
-                    tooltip.dataset.card = '';
-                }, 250);
+                hideTooltip(u.id);
             };
 
             card.onclick = () => {
@@ -362,6 +362,13 @@ function showArmory(ov, campId, gameInstance, onComplete) {
             };
             gridArea.appendChild(card);
         });
+        /* 全局只绑定一次: 可见飘窗紧跟鼠标, 碰边贴边 */
+        if (!window._armoryMoveBound) {
+            window._armoryMoveBound = true;
+            document.addEventListener('mousemove', (e) => {
+                if (tooltip.style.display === 'block') placeAt(e.clientX, e.clientY);
+            });
+        }
 
         listDiv.innerHTML = '';
         selectedIds.forEach(id => {
