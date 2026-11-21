@@ -154,7 +154,7 @@ g.ModEngine.registerMod('mod_modern', {
     },
     /* 不依赖 mode_default(标准动物海战): 现代战争自带全部物体/层规则/重叠
      * 规则(活容器由 finalize 灌入), 地形生成用核心内置实现, 无需复制对象 */
-    config: { boardSize: 20, cell: 22 },
+    config: { boardSize: 25, cell: 22 },
     objects: M._reg.objects,
     rules: M._reg.rules,
     patches: patches
