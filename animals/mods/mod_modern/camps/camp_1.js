@@ -38,7 +38,7 @@ window.ModModern.registerCamp('A', {
           traits: '装甲I，部署：突击小队', stats: { armor: 1, pierce: 0, stealth: 0 },
           patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 },
                       { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ],
-          desc: '一辆步兵战车。在拥有机关炮与反坦克导弹火力同时，还能运载步兵班组。', img: 'bradley.png',grid_width:150
+          desc: '一辆步兵战车。在拥有机关炮与反坦克导弹火力同时，还能运载步兵班组。', img: 'bradley.png',grid_width:150,
           /* accessory 附属物: 与外层物体完全相同的定义格式
            * (id/place/name/shape/img...), 展开进物体坞/图片链;
            * hidden: true = 不入军火库, 由本单位的"部署：XXX"特性召唤 */
