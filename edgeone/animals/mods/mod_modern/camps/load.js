@@ -262,6 +262,8 @@ function showArmory(ov, campId, gameInstance, onComplete) {
     armoryDiv.id = 'mw-armory';
     armoryDiv.setAttribute('data-mod-ui', 'mod_modern');   // 卸载随标记清理
     armoryDiv.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;background:#1a1e1a;padding:30px;box-sizing:border-box;';
+    /* 军飞库页面: 隐藏页面滚动条, 只保留内部选装备滚动条 */
+    document.body.style.overflow = 'hidden';
 
     armoryDiv.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
@@ -290,6 +292,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
     armoryDiv.querySelector('#arm-back').onclick = () => {
         selectedIds = [];
         window._armoryTooltip && (window._armoryTooltip.style.display = 'none');
+        document.body.style.overflow = '';
         injectFactionUI(ov, gameInstance, onComplete);
     };
 
@@ -362,12 +365,14 @@ function showArmory(ov, campId, gameInstance, onComplete) {
             };
             gridArea.appendChild(card);
         });
-        /* 全局只绑定一次: 可见飘窗紧跟鼠标, 碰边贴边 */
+        /* 全局只绑定一次: 可见飘窗紧跟鼠标, 碰边贴边; 滚轮滚动也刷新 */
         if (!window._armoryMoveBound) {
             window._armoryMoveBound = true;
-            document.addEventListener('mousemove', (e) => {
+            const refreshTooltip = (e) => {
                 if (tooltip.style.display === 'block') placeAt(e.clientX, e.clientY);
-            });
+            };
+            document.addEventListener('mousemove', refreshTooltip);
+            document.addEventListener('wheel', refreshTooltip, { passive: true });
         }
 
         listDiv.innerHTML = '';
@@ -467,6 +472,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
 
         ov.style.display = 'none';
         window._armoryTooltip && (window._armoryTooltip.style.display = 'none');
+        document.body.style.overflow = '';
         onComplete();
     };
     confirmBtn.onclick = doConfirm;
