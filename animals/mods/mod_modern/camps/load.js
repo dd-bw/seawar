@@ -148,7 +148,9 @@ M.finalize = function () {
             if (!u.hidden) {
                 objs.push({ key: u.id, name: u.id, label: u.name, img: u.img,
                     place: u.place, shape: u.shape, adj: [0, 0],
-                    _gw: u.grid_width || 45, _off: u.offset || [0, 0],
+                    _gw: u.grid_width || 45, _off: Array.isArray(u.offset) ? u.offset : [0, 0],
+                    dock_img: u.dock_img, dock_rate: u.dock_rate,
+                    dock_offset: Array.isArray(u.dock_offset) ? u.dock_offset : [0, 0],
                     _fitImg: true });
                 rules.layers[u.id] = { layers: ['lower'],
                     pick: [{ if: { always: true }, layer: 'lower' }],
@@ -185,7 +187,9 @@ M.finalize = function () {
                 for (const o of C.objects.filter(d => d.placeable !== false))
                     OBJECTS.push({ key: o.name, name: o.label,
                         cells: o.shape, _adj: o.adj, img: o.img,
-                        _gw: o._gw, _off: o._off, _fitImg: o._fitImg });
+                        _gw: o._gw, _off: Array.isArray(o._off) ? o._off : [0, 0], _fitImg: o._fitImg,
+                        dock_img: o.dock_img, dock_rate: o.dock_rate,
+                        dock_offset: Array.isArray(o.dock_offset) ? o.dock_offset : [0, 0] });
             }
         } catch (e) {}
     }
@@ -285,6 +289,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
     /* 重选阵营: 丢弃当前勾选, 回到阵营选择页 */
     armoryDiv.querySelector('#arm-back').onclick = () => {
         selectedIds = [];
+        window._armoryTooltip && (window._armoryTooltip.style.display = 'none');
         injectFactionUI(ov, gameInstance, onComplete);
     };
 
@@ -308,13 +313,47 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                 <div style="font-size:18px;color:#e67e22;font-weight:bold;margin-top:8px;">${u.traits}</div>
             `;
 
-            let hoverTimer = null;
-            const tooltip = document.createElement('div');
-            tooltip.style.cssText = 'display:none;position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:15px;background:rgba(0,0,0,0.95);border:2px solid #4CAF50;color:#ccc;padding:20px;border-radius:8px;width:320px;font-size:18px;text-align:left;white-space:pre-wrap;z-index:10000;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,0.8);';
-            tooltip.innerHTML = `<b style="color:#fff;font-size:22px;">${u.name} 属性详情：</b><br><br>${u.desc}`;
-            card.appendChild(tooltip);
-            card.onmouseenter = () => { hoverTimer = setTimeout(() => { tooltip.style.display = 'block'; }, 500); };
-            card.onmouseleave = () => { clearTimeout(hoverTimer); tooltip.style.display = 'none'; };
+            // 单例飘窗：所有卡片共用同一个，避免同时出现多个
+            if (!window._armoryTooltip) {
+                window._armoryTooltip = document.createElement('div');
+                window._armoryTooltip.style.cssText = 'display:none;position:fixed;z-index:10000;background:rgba(0,0,0,0.95);border:2px solid #4CAF50;color:#ccc;padding:20px;border-radius:8px;width:320px;font-size:18px;text-align:left;white-space:pre-wrap;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,0.8);';
+                document.body.appendChild(window._armoryTooltip);
+            }
+            const tooltip = window._armoryTooltip;
+            const placeTooltip = (rc) => {
+                const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
+                const x = Math.min(Math.max(8, rc.left), window.innerWidth - w - 8);
+                let y = rc.bottom + 10;
+                if (y + h > window.innerHeight - 8)
+                    y = Math.max(8, rc.top - h - 10);
+                tooltip.style.left = x + 'px';
+                tooltip.style.top = y + 'px';
+            };
+            let showTimer = null, hideTimer = null;
+            card.onmouseenter = () => {
+                clearTimeout(hideTimer);
+                hideTimer = null;
+                tooltip.innerHTML = `<b style="color:#fff;font-size:22px;">${u.name}:</b><br><br>${u.desc}`;
+                tooltip.dataset.card = u.id;
+                if (tooltip.style.display === 'block') {
+                    placeTooltip(card.getBoundingClientRect());
+                } else {
+                    showTimer = setTimeout(() => {
+                        showTimer = null;
+                        tooltip.style.display = 'block';
+                        placeTooltip(card.getBoundingClientRect());
+                    }, 500);
+                }
+            };
+            card.onmouseleave = () => {
+                clearTimeout(showTimer);
+                showTimer = null;
+                hideTimer = setTimeout(() => {
+                    hideTimer = null;
+                    tooltip.style.display = 'none';
+                    tooltip.dataset.card = '';
+                }, 250);
+            };
 
             card.onclick = () => {
                 if (selectedIds.includes(u.id)) { selectedIds = selectedIds.filter(id => id !== u.id); }
@@ -402,7 +441,12 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                         cells: (u && u.shape) || o.base || [[0, 0]],
                         _adj: [0, 0], _fitImg: o._fitImg,
                         _gw: o._gw || (u && u.grid_width) || 45,
-                        _off: o._off || (u && u.offset) || [0, 0],
+                        _off: Array.isArray(o._off) ? o._off
+                          : (Array.isArray(u && u.offset) ? u.offset : [0, 0]),
+                        dock_img: o.dock_img || (u && u.dock_img),
+                        dock_rate: o.dock_rate || (u && u.dock_rate),
+                        dock_offset: Array.isArray(o.dock_offset) ? o.dock_offset
+                          : (Array.isArray(u && u.dock_offset) ? u.dock_offset : [0, 0]),
                         img: o._img
                             || ((u && u.img) ? M.imgBase() + u.img
                                 : M.unitImg({ id: o.key })) });
@@ -415,6 +459,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
         }
 
         ov.style.display = 'none';
+        window._armoryTooltip && (window._armoryTooltip.style.display = 'none');
         onComplete();
     };
     confirmBtn.onclick = doConfirm;
@@ -719,7 +764,12 @@ M.buildDockFor = function (game) {
         const u = M.unitByKey(o.key);
         OBJECTS.push({ key: o.key, name: (u && u.name) || o.key,
             cells: (u && u.shape) || o.base || [[0, 0]],
-            _adj: [0, 0], img: (u && u.img) ? M.imgBase() + u.img
+            _adj: [0, 0], _gw: (u && u.grid_width) || 45,
+            _off: (u && Array.isArray(u.offset)) ? u.offset : [0, 0],
+            dock_img: u && u.dock_img, dock_rate: u && u.dock_rate,
+            dock_offset: (u && Array.isArray(u.dock_offset)) ? u.dock_offset : [0, 0],
+            _fitImg: true,
+            img: (u && u.img) ? M.imgBase() + u.img
                 : M.unitImg({ id: o.key }) });
     });
     game._buildDock();
@@ -741,7 +791,11 @@ M.ensureSuperset = function (game) {
     for (const cid in M._camps)
         for (const u of (M._camps[cid].units || []))
             OBJECTS.push({ key: u.id, name: u.name, cells: u.shape,
-                _adj: [0, 0], img: M.unitImg(u) });
+                _adj: [0, 0], _gw: u.grid_width || 45,
+                _off: Array.isArray(u.offset) ? u.offset : [0, 0],
+                dock_img: u.dock_img, dock_rate: u.dock_rate,
+                dock_offset: Array.isArray(u.dock_offset) ? u.dock_offset : [0, 0],
+                _fitImg: true, img: M.unitImg(u) });
 };
 
 M.hooks = {
@@ -765,25 +819,21 @@ M.hooks = {
                 if (e.key !== 'Enter' || !g2._isModern
                     || g2.phase !== 'hs-handoff') return;
                 if (!M.campCount()) return;   // 无已装载阵营: 快捷键忽略
+                /* 军火库页: 回车 = 确认部署按钮; 不可用(未选满)则回车无效 */
+                const armBtn = document.getElementById('confirm-armory');
+                if (armBtn) {
+                    e.stopImmediatePropagation(); e.preventDefault();
+                    if (!armBtn.disabled) armBtn.click();
+                    return;
+                }
+                /* 仅"我是玩家n"交接页绑定回车; 选阵营页不接管 */
                 e.stopImmediatePropagation(); e.preventDefault();
-                const arm = document.getElementById('mw-armory');
-                const fac = document.getElementById('mw-faction');
-                if (arm) {
-                    /* 确认部署函数(内含选满 6 检测, 不符则静默) */
-                    if (typeof M._armoryConfirm === 'function')
-                        M._armoryConfirm();
-                } else if (fac) {
-                    const fb = fac.querySelector('.fac-btn');
-                    if (fb) fb.click();
-                } else {
-                    /* "我是玩家n" 函数本体 */
-                    if (typeof M._handoffGo === 'function') M._handoffGo();
-                    else {
-                        const myBtn = (document.getElementById('hsOv')
-                            || { querySelector: () => null })
-                            .querySelector('button[data-mw]');
-                        if (myBtn) myBtn.click();
-                    }
+                if (typeof M._handoffGo === 'function') M._handoffGo();
+                else {
+                    const myBtn = (document.getElementById('hsOv')
+                        || { querySelector: () => null })
+                        .querySelector('button[data-mw]');
+                    if (myBtn) myBtn.click();
                 }
             }, true);
         }
@@ -854,10 +904,19 @@ M.hooks = {
             if (!objs || !objs.length) return;    // 无可摆放单位: 忽略
             if (typeof OBJECTS !== 'undefined') {
                 OBJECTS.length = 0;
-                objs.forEach(o => OBJECTS.push({
-                    key: o.key, name: o.name, cells: o.base,
-                    _adj: [0, 0], img: o._img || M.unitImg({ id: o.key })
-                }));
+                objs.forEach(o => {
+                    const u2 = M.unitByKey(o.key);
+                    OBJECTS.push({
+                        key: o.key, name: o.name, cells: o.base,
+                        _adj: [0, 0], _gw: (u2 && u2.grid_width) || 45,
+                        _off: (u2 && Array.isArray(u2.offset)) ? u2.offset : [0, 0],
+                        dock_img: u2 && u2.dock_img,
+                        dock_rate: u2 && u2.dock_rate,
+                        dock_offset: (u2 && Array.isArray(u2.dock_offset)) ? u2.dock_offset : [0, 0],
+                        _fitImg: true,
+                        img: o._img || M.unitImg({ id: o.key })
+                    });
+                });
             }
         }
         return prev.call(this);
