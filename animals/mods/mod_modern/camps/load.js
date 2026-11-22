@@ -650,85 +650,310 @@ function dropAttack(e) {
     }
     dragState = null;
 }
+/* ===== 战斗动画 ===== */
+/* 全局开关：调试或"快速模式"设 false 即跳过动画、走原逻辑 */
+M.animEnabled = true;
 
+/* 炮弹空袭：黑色圆柱体从地图左上外侧 45° 砸向 (r,c)，
+ * 落点爆炸后回调；覆盖层自毁，不污染棋盘 */
+function playShellAnim(cv, r, c, onDone) {
+    const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    const CS = (typeof CELL !== 'undefined' ? CELL : 22);
+    if (!cv || !M.animEnabled) { onDone && onDone(); return; }
+    const rect = cv.getBoundingClientRect();
+    const cellW = rect.width / AB, cellH = rect.height / AB;
+    // 目标点（视口坐标；覆盖层 position:fixed 同用视口坐标）
+    const ex = rect.left + (c + 0.5) * cellW;
+    const ey = rect.top + (r + 0.5) * cellH;
+    // 起点：左上外侧，45° 方向（视口坐标 -1,-1 即左上）
+    const dist = Math.max(window.innerWidth, window.innerHeight) * 1.1;
+    const sx = ex - dist, sy = ey - dist;
+
+    const ov = document.createElement('canvas');
+    ov.width = window.innerWidth;
+    ov.height = window.innerHeight;
+    ov.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;'
+        + 'pointer-events:none;z-index:299;';
+    ov.setAttribute('data-mod-ui', 'mod_modern');   // 切换模组时随标记清理
+    document.body.appendChild(ov);
+    const ctx = ov.getContext('2d');
+
+    const t0 = performance.now();
+    const FLY = 360;    // 飞行时长
+    const BOOM = 320;   // 爆炸时长
+    const raf = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame : fn => setTimeout(fn, 16);
+
+    function drawShell(x, y) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(Math.PI / 4);            // 弹体沿 45° 指向右下
+        // 拖尾
+        ctx.fillStyle = 'rgba(90,90,90,0.4)';
+        ctx.beginPath();
+        ctx.ellipse(-22, 0, 14, 5, 0, 0, 7);
+        ctx.fill();
+        // 黑色圆柱体主体
+        ctx.fillStyle = '#0a0a0a';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 22, 9, 0, 0, 7);
+        ctx.fill();
+        // 圆柱高光（立体感）
+        ctx.fillStyle = 'rgba(200,200,200,0.22)';
+        ctx.beginPath();
+        ctx.ellipse(-2, -3.5, 18, 3, 0, 0, 7);
+        ctx.fill();
+        // 弹头
+        ctx.fillStyle = '#555';
+        ctx.beginPath();
+        ctx.arc(18, 0, 8, 0, 7);
+        ctx.fill();
+        ctx.restore();
+    }
+
+    function frame(now) {
+        const t = now - t0;
+        ctx.clearRect(0, 0, ov.width, ov.height);
+        if (t < FLY) {
+            const k = t / FLY;
+            const ease = k * k;             // 重力加速下落
+            drawShell(sx + (ex - sx) * ease, sy + (ey - sy) * ease);
+            raf(frame);
+        } else if (t < FLY + BOOM) {
+            const p = (t - FLY) / BOOM;
+            // 爆炸外环
+            ctx.strokeStyle = 'rgba(255,140,30,' + (1 - p) + ')';
+            ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(ex, ey, 4 + p * CS * 1.3, 0, 7); ctx.stroke();
+            // 核心闪光
+            ctx.fillStyle = 'rgba(255,230,120,' + (0.9 * (1 - p)) + ')';
+            ctx.beginPath(); ctx.arc(ex, ey, (1 - p) * CS * 0.7, 0, 7); ctx.fill();
+            // 火花飞溅
+            for (let i = 0; i < 6; i++) {
+                const a = (i / 6) * Math.PI * 2;
+                const rad = p * CS * 1.2;
+                ctx.fillStyle = 'rgba(255,180,60,' + (1 - p) + ')';
+                ctx.beginPath();
+                ctx.arc(ex + Math.cos(a) * rad, ey + Math.sin(a) * rad,
+                    2.5 * (1 - p) + 1, 0, 7);
+                ctx.fill();
+            }
+            raf(frame);
+        } else {
+            ov.remove();
+            onDone && onDone();
+        }
+    }
+    raf(frame);
+}
+
+/* 雷达扫描：蓝色波从 pattern 区域中心向外扩散，扇形扫两圈；
+ * 区域整体一次性呈现，扫完后回调 */
+function playRadarAnim(cv, startR, startC, pat, onDone) {
+    const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    if (!cv || !M.animEnabled) { onDone && onDone(); return; }
+    const rect = cv.getBoundingClientRect();
+    const cellW = rect.width / AB, cellH = rect.height / AB;
+    // pattern 区域（视口坐标）
+    const px0 = rect.left + startC * cellW;
+    const py0 = rect.top + startR * cellH;
+    const pw = pat.w * cellW, ph = pat.h * cellH;
+    const cx = px0 + pw / 2, cy = py0 + ph / 2;
+    const maxRad = Math.hypot(pw, ph) / 2;
+
+    const ov = document.createElement('canvas');
+    ov.width = window.innerWidth;
+    ov.height = window.innerHeight;
+    ov.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;'
+        + 'pointer-events:none;z-index:299;';
+    ov.setAttribute('data-mod-ui', 'mod_modern');
+    document.body.appendChild(ov);
+    const ctx = ov.getContext('2d');
+
+    const t0 = performance.now();
+    const DUR = 720;
+    const raf = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame : fn => setTimeout(fn, 16);
+
+    function frame(now) {
+        const p = Math.min(1, (now - t0) / DUR);
+        ctx.clearRect(0, 0, ov.width, ov.height);
+        // 区域半透明蓝填充
+        ctx.fillStyle = 'rgba(60,140,255,' + (0.22 * (1 - p)) + ')';
+        ctx.fillRect(px0, py0, pw, ph);
+        // 主波（外圈扩散）
+        const r1 = maxRad * p;
+        ctx.strokeStyle = 'rgba(100,190,255,' + (1 - p * 0.6) + ')';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(cx, cy, r1, 0, 7); ctx.stroke();
+        // 副波（延迟 0.25 扩散）
+        if (p > 0.25) {
+            const pp = (p - 0.25) / 0.75;
+            ctx.strokeStyle = 'rgba(140,210,255,' + ((1 - pp) * 0.7) + ')';
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(cx, cy, maxRad * pp, 0, 7); ctx.stroke();
+        }
+        // 扫描扇形（旋转两圈）
+        const ang = p * Math.PI * 4;
+        const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxRad);
+        grd.addColorStop(0, 'rgba(100,200,255,' + (0.5 * (1 - p)) + ')');
+        grd.addColorStop(1, 'rgba(100,200,255,0)');
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, maxRad, ang - 0.5, ang);
+        ctx.closePath();
+        ctx.fillStyle = grd;
+        ctx.fill();
+        ctx.restore();
+        if (p < 1) raf(frame);
+        else { ov.remove(); onDone && onDone(); }
+    }
+    raf(frame);
+}
 function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     if (obj && me._usedCols && me._usedCols.has(obj.key)) return;
-    const attackerPierce = (obj && obj.stats && obj.stats.pierce) ? obj.stats.pierce : 0;
-    gameInstance.busy = true; let delay = 0, hitCount = 0, reconFound = false; const targets = [];
-    for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) { const nr = startR + r, nc = startC + c; if (nr >= 0 && nr < AB && nc >= 0 && nc < AB) targets.push([nr, nc]); }
+    const attackerPierce = (obj && obj.stats && obj.stats.pierce)
+        ? obj.stats.pierce : 0;
+    gameInstance.busy = true;
 
-    targets.forEach(([nr, nc]) => {
-        setTimeout(() => {
-            const cellKey = nr + ',' + nc; const covers = P.objs.filter(o => o.placed && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
-            if (pat.type === 'recon') {
-                if (covers.length > 0) {
-                    let shown = false;
-                    covers.forEach(o => {
-                        let baseStealth = 0;
-                        if (o.stats && o.stats.stealth !== undefined) baseStealth = o.stats.stealth;
-                        else if (o.traitsStr && o.traitsStr.includes('隐身')) baseStealth = 4;
-                        if (o._stealthLeft === undefined) o._stealthLeft = baseStealth;
-                        if (o._stealthLeft > 0) o._stealthLeft--;
-                        else shown = true;
-                    });
-                    if (shown) { P.moves[cellKey] = 'recon'; reconFound = true; }
-                }
-            } else {
-                if (covers.length > 0) {
-                    let isArmorBlocked = false;
-                    covers.forEach(o => {
-                        let baseArmor = 0;
-                        if (o.stats && o.stats.armor !== undefined) baseArmor = o.stats.armor;
-                        else if (o.traitsStr && o.traitsStr.includes('重甲')) baseArmor = 3;
-                        if (o._armorLeft === undefined) o._armorLeft = baseArmor;
-                        const effectiveArmor = Math.max(0, o._armorLeft - attackerPierce);
-                        if (effectiveArmor > 0) { isArmorBlocked = true; o._armorLeft--; }
-                        else { o._armorLeft = 0; }
-                    });
-                    if (isArmorBlocked) { P.moves[cellKey] = 'armor'; }
-                    else {
-                        P.moves[cellKey] = 'hit';
-                        covers.forEach(o => o.hits.add(nr + ',' + nc));
-                        hitCount++;
-                    }
-                } else { P.moves[cellKey] = 'miss'; }
-            }
-            gameInstance._hsDrawAll();
-        }, delay);
-        delay += 80;
-    });
+    const targets = [];
+    for (let r = 0; r < pat.h; r++)
+        for (let c = 0; c < pat.w; c++) {
+            const nr = startR + r, nc = startC + c;
+            if (nr >= 0 && nr < AB && nc >= 0 && nc < AB)
+                targets.push([nr, nc]);
+        }
 
-    setTimeout(() => {
-        if (P.objs.every(o => !o.placed || o.sunk())) { P.alive = false; gameInstance.setStatus(me.name + ' 摧毁了 ' + P.name + '！'); }
-        else { gameInstance.setStatus(pat.type === 'recon' ? (reconFound ? '发现目标' : '未发现') : (hitCount > 0 ? '命中！' : '未命中')); }
+    // 目标板 canvas（动画宿主）
+    const hb = gameInstance.hs && gameInstance.hs.boards
+        && gameInstance.hs.boards.find(q => q.P === P);
+    const hcv = hb && hb.cv;
 
-        /* 殉爆: 带parentId 召唤物随宿主阵亡(通用于任意阵营的部署单位) */
+    /* ===== 通用收尾：出局判定 / 殉爆 / 击沉记录 / 换人 ===== */
+    const finish = () => {
+        if (P.objs.every(o => !o.placed || o.sunk())) {
+            P.alive = false;
+            gameInstance.setStatus(me.name + ' 摧毁了 ' + P.name + '！');
+        } else if (pat.type === 'recon') {
+            gameInstance.setStatus(reconFound ? '发现目标' : '未发现');
+        } else {
+            gameInstance.setStatus(hitCount > 0 ? '命中！' : '未命中');
+        }
+        // 殉爆：召唤物随宿主阵亡（按 parentId）
         P.objs.forEach(o => {
             if (!o.parentId || !o.placed || o.sunk()) return;
             const host = P.objs.find(x => x.key === o.parentId);
             if (host && host.placed && host.sunk()) {
                 o.cells().forEach(([rr, cc]) => o.hits.add(rr + ',' + cc));
-                gameInstance.setStatus((host.name) + '被击毁，' + o.name + '随之阵亡！');
-                gameInstance._sunkPush(P.uid, [{ key: o.key, rot: o.rot || 0, mirror: o.mirror || 0, r: o.r, c: o.c }]);
+                gameInstance.setStatus(host.name + '被击毁，'
+                    + o.name + '随之阵亡！');
+                gameInstance._sunkPush(P.uid, [{ key: o.key,
+                    rot: o.rot || 0, mirror: o.mirror || 0,
+                    r: o.r, c: o.c }]);
             }
         });
-
         for (const o of P.objs)
             if (o.placed && o.sunk())
-                gameInstance._sunkPush(P.uid, [{ key: o.key, rot: o.rot || 0, mirror: o.mirror || 0, r: o.r, c: o.c }]);
+                gameInstance._sunkPush(P.uid, [{ key: o.key,
+                    rot: o.rot || 0, mirror: o.mirror || 0,
+                    r: o.r, c: o.c }]);
         gameInstance.busy = false;
-        const usableCols = me.objs.filter(o => o.placed && !o.sunk() && o.patterns && o.patterns.length);
-        const allUsed = usableCols.every(o => me._usedCols && me._usedCols.has(o.key));
+        const usableCols = me.objs.filter(o => o.placed && !o.sunk()
+            && o.patterns && o.patterns.length);
+        const allUsed = usableCols.every(o => me._usedCols
+            && me._usedCols.has(o.key));
         const keepTurn = !allUsed;
         if (!keepTurn || !P.alive) {
-            const next = gameInstance.hs.order[(gameInstance.hs.order.indexOf(me) + 1) % gameInstance.hs.order.length];
+            const next = gameInstance.hs.order[(gameInstance.hs.order
+                .indexOf(me) + 1) % gameInstance.hs.order.length];
             if (next) next._usedPatterns = new Set();
         }
-        gameInstance._hsAfterShot(me, keepTurn && P.alive); gameInstance._hsDrawAll();
-    }, delay + 100);
-}
+        gameInstance._hsAfterShot(me, keepTurn && P.alive);
+        gameInstance._hsDrawAll();
+    };
 
+    /* ===== 侦查：整体雷达扫描 ===== */
+    if (pat.type === 'recon') {
+        let reconFound = false;
+        // 1. 先算每格结果（破隐逻辑在这里扣 stealth）
+        const results = targets.map(([nr, nc]) => {
+            const covers = P.objs.filter(o => o.placed
+                && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
+            if (covers.length === 0) return { nr, nc, marks: null };
+            let shown = false;
+            covers.forEach(o => {
+                let baseStealth = 0;
+                if (o.stats && o.stats.stealth !== undefined)
+                    baseStealth = o.stats.stealth;
+                else if (o.traitsStr && o.traitsStr.includes('隐身'))
+                    baseStealth = 4;
+                if (o._stealthLeft === undefined)
+                    o._stealthLeft = baseStealth;
+                if (o._stealthLeft > 0) o._stealthLeft--;
+                else shown = true;
+            });
+            if (shown) { reconFound = true; return { nr, nc, marks: 'recon' }; }
+            return { nr, nc, marks: null };
+        });
+        // 2. 播雷达，扫完统一写入标记
+        const apply = () => {
+            results.forEach(r => {
+                if (r.marks) P.moves[r.nr + ',' + r.nc] = r.marks;
+            });
+            gameInstance._hsDrawAll();
+            finish();
+        };
+        if (hcv) playRadarAnim(hcv, startR, startC, pat, apply);
+        else apply();
+        return;
+    }
+
+    /* ===== 攻击：逐格炮弹空袭 ===== */
+    let hitCount = 0;
+    const jobs = targets.map(([nr, nc], i) => new Promise(resolve => {
+        // 逐格 80ms 触发，形成"连发"节奏
+        setTimeout(() => {
+            const cellKey = nr + ',' + nc;
+            const covers = P.objs.filter(o => o.placed
+                && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
+            let mark = 'miss';
+            if (covers.length > 0) {
+                let isArmorBlocked = false;
+                covers.forEach(o => {
+                    let baseArmor = 0;
+                    if (o.stats && o.stats.armor !== undefined)
+                        baseArmor = o.stats.armor;
+                    else if (o.traitsStr && o.traitsStr.includes('重甲'))
+                        baseArmor = 3;
+                    if (o._armorLeft === undefined) o._armorLeft = baseArmor;
+                    const effectiveArmor = Math.max(0,
+                        o._armorLeft - attackerPierce);
+                    if (effectiveArmor > 0) { isArmorBlocked = true; o._armorLeft--; }
+                    else { o._armorLeft = 0; }
+                });
+                if (isArmorBlocked) mark = 'armor';
+                else {
+                    mark = 'hit';
+                    covers.forEach(o => o.hits.add(nr + ',' + nc));
+                    hitCount++;
+                }
+            }
+            // 炮弹落定爆炸后才写标记（命中标记延后到特效打中）
+            const apply = () => {
+                P.moves[cellKey] = mark;
+                gameInstance._hsDrawAll();
+                resolve();
+            };
+            if (hcv) playShellAnim(hcv, nr, nc, apply);
+            else apply();
+        }, i * 80);
+    }));
+
+    // 全部动画完成后做最终结算
+    Promise.all(jobs).then(finish);
+}
 /* ---- 流程钩子(mod.js 的 patches 全部委托到这里; prev 由 mod.js 传入) ---- */
 
 /* 阵营图片预加载: 全部单位(可见+隐藏召唤)+阵营图标, 装载时即请求,
