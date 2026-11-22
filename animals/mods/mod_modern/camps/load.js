@@ -539,45 +539,138 @@ function createModernLobby() {
 /* ---- 攻击坞 / 拖拽 / 区域攻击(甲弹对抗+侦查+殉爆) ---- */
 let dragState = null;
 function updateAttackDock(gameInstance) {
-    let dock = document.getElementById('attack-dock');
-    if (gameInstance.phase !== 'battle') { if (dock) dock.remove(); return; }
+    let wrapper = document.getElementById('attack-hud');
+    if (gameInstance.phase !== 'battle') {
+        if (wrapper) wrapper.remove();
+        return;
+    }
     const me = gameInstance._hsCur(); if (!me) return;
     if (!me._usedPatterns) me._usedPatterns = new Set();
-    if (!dock) { dock = document.createElement('div'); dock.id = 'attack-dock'; dock.setAttribute('data-mod-ui', 'mod_modern'); dock.style.cssText = 'position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:9000;display:flex;gap:20px;background:rgba(10,15,10,0.9);padding:15px 25px;border-radius:12px;border:2px solid #3498db;'; document.body.appendChild(dock); }
-    if (dock.dataset.cur !== me.uid) { me._usedCols = new Set(); dock.dataset.cur = me.uid; }
+
+    /* 外层容器: 横向 flex, 左=攻击坞 右=旋转区, 高度互相对齐 */
+    if (!wrapper) {
+        wrapper = document.createElement('div');
+        wrapper.id = 'attack-hud';
+        wrapper.setAttribute('data-mod-ui', 'mod_modern');
+        wrapper.style.cssText = 'position:fixed;bottom:15px;left:50%;'
+            + 'transform:translateX(-50%);z-index:9000;display:flex;'
+            + 'gap:16px;align-items:stretch;';
+        document.body.appendChild(wrapper);
+
+        const dock = document.createElement('div');
+        dock.id = 'attack-dock';
+        dock.setAttribute('data-mod-ui', 'mod_modern');
+        dock.style.cssText = 'display:flex;gap:20px;'
+            + 'background:rgba(10,15,10,0.9);padding:15px 25px;'
+            + 'border-radius:12px;border:2px solid #3498db;';
+        wrapper.appendChild(dock);
+
+        const rot = document.createElement('div');
+        rot.id = 'attack-rotate';
+        rot.setAttribute('data-mod-ui', 'mod_modern');
+        rot.style.cssText = 'background:rgba(10,15,10,0.9);padding:12px;'
+            + 'border-radius:12px;border:2px solid #3498db;'
+            + 'display:flex;flex-direction:column;align-items:center;'
+            + 'justify-content:center;color:#8ac;font-size:13px;'
+            + 'text-align:center;width:110px;min-height:110px;'
+            + 'box-sizing:border-box;transition:all 0.15s;'
+            + 'user-select:none;';
+        rot.innerHTML = '<div style="font-size:40px;line-height:1;'
+            + 'font-weight:300;">\u27F3</div>'
+            + '<div style="margin-top:8px;font-size:12px;line-height:1.4;">'
+            + '拖到这里<br>旋转90\u00B0</div>';
+        wrapper.appendChild(rot);
+    }
+
+    const dock = document.getElementById('attack-dock');
+    if (!dock) return;
+    if (dock.dataset.cur !== me.uid) {
+        me._usedCols = new Set();
+        dock.dataset.cur = me.uid;
+    }
     dock.innerHTML = '';
+
     me.objs.forEach(obj => {
-        if (!obj.placed || obj.sunk() || !obj.patterns || obj.patterns.length === 0) return;
-        const unitCol = document.createElement('div'); unitCol.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:8px;';
-        unitCol.innerHTML = `<div style="color:#fff;font-size:14px;font-weight:bold;">${obj.name}</div>`;
+        if (!obj.placed || obj.sunk() || !obj.patterns
+            || obj.patterns.length === 0) return;
+        const unitCol = document.createElement('div');
+        unitCol.style.cssText = 'display:flex;flex-direction:column;'
+            + 'align-items:center;gap:8px;';
+        unitCol.innerHTML = '<div style="color:#fff;font-size:14px;'
+            + 'font-weight:bold;">' + obj.name + '</div>';
         obj.patterns.forEach((pat, idx) => {
             const btn = document.createElement('div');
-            const isUsed = me._usedPatterns.has(obj.key + '_' + idx) || (me._usedCols && me._usedCols.has(obj.key));
-            btn.style.cssText = `padding:8px 12px;border-radius:6px;font-size:14px;cursor:${isUsed ? 'not-allowed' : 'pointer'};border:2px solid; width:100px; text-align:center; font-weight:bold; touch-action:none; user-select:none;`;
+            const isUsed = me._usedPatterns.has(obj.key + '_' + idx)
+                || (me._usedCols && me._usedCols.has(obj.key));
+            btn.style.cssText = 'padding:8px 12px;border-radius:6px;'
+                + 'font-size:14px;cursor:' + (isUsed ? 'not-allowed' : 'pointer')
+                + ';border:2px solid;width:100px;text-align:center;'
+                + 'font-weight:bold;touch-action:none;user-select:none;';
             btn.innerHTML = pat.name;
-            if (isUsed) { btn.style.background = '#333'; btn.style.color = '#666'; btn.style.borderColor = '#444'; }
-            else {
-                btn.style.background = pat.type === 'attack' ? '#4a1515' : '#15304a'; btn.style.color = pat.type === 'attack' ? '#ff6b6b' : '#6bafff'; btn.style.borderColor = pat.type === 'attack' ? '#ff2422' : '#3498db';
-                btn.onpointerdown = (e) => startAttackDrag(e, gameInstance, me, obj, pat, idx);
+            if (isUsed) {
+                btn.style.background = '#333';
+                btn.style.color = '#666';
+                btn.style.borderColor = '#444';
+            } else {
+                btn.style.background = pat.type === 'attack'
+                    ? '#4a1515' : '#15304a';
+                btn.style.color = pat.type === 'attack' ? '#ff6b6b' : '#6bafff';
+                btn.style.borderColor = pat.type === 'attack' ? '#ff2422' : '#3498db';
+                btn.onpointerdown = e => startAttackDrag(e, gameInstance,
+                    me, obj, pat, idx);
             }
             unitCol.appendChild(btn);
         });
         dock.appendChild(unitCol);
     });
 }
+/* 按当前图案尺寸构建拖拽 ghost(旋转后重新调用即重建) */
+function buildAttackGhostEl(pat) {
+    const ghost = document.createElement('div');
+    ghost.setAttribute('data-mod-ui', 'mod_modern');
+    ghost.style.cssText = 'position:fixed;pointer-events:none;z-index:9999;'
+        + 'display:grid;grid-template-columns:repeat(' + pat.w + ','
+        + g.CELL + 'px);grid-template-rows:repeat(' + pat.h + ','
+        + g.CELL + 'px);gap:1px;opacity:0.7;';
+    for (let r = 0; r < pat.h; r++)
+        for (let c = 0; c < pat.w; c++)
+            ghost.innerHTML += '<div style="background:'
+                + (pat.type === 'attack'
+                    ? 'rgba(255,50,50,0.5)' : 'rgba(50,150,255,0.5)')
+                + ';border:1px solid #fff;"></div>';
+    return ghost;
+}
 
+/* 交换宽高(顺时针 90°); 重建 ghost 但位置由调用方随后刷新 */
+function rotateDragPattern() {
+    if (!dragState) return;
+    const cur = dragState.patCur;
+    dragState.patCur = {
+        name: cur.name, type: cur.type,
+        w: cur.h, h: cur.w,
+    };
+    if (dragState.ghost) dragState.ghost.remove();
+    dragState.ghost = buildAttackGhostEl(dragState.patCur);
+    document.body.appendChild(dragState.ghost);
+}
 function startAttackDrag(e, gameInstance, me, obj, pat, patIdx) {
     if (!obj.placed || obj.sunk()) return;
     if (me._usedCols && me._usedCols.has(obj.key)) return;
-    e.preventDefault(); dragState = { gameInstance, me, obj, pat, patIdx, ghost: null, moved: false, x0: e.clientX, y0: e.clientY };
-    const ghost = document.createElement('div');
-    ghost.setAttribute('data-mod-ui', 'mod_modern');
-    ghost.style.cssText = `position:fixed;pointer-events:none;z-index:9999;display:grid;grid-template-columns:repeat(${pat.w}, ${g.CELL}px);grid-template-rows:repeat(${pat.h}, ${g.CELL}px);gap:1px;opacity:0.7;`;
-    for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) ghost.innerHTML += `<div style="background:${pat.type === 'attack' ? 'rgba(255,50,50,0.5)' : 'rgba(50,150,255,0.5)'};border:1px solid #fff;"></div>`;
-    document.body.appendChild(ghost); dragState.ghost = ghost;
+    e.preventDefault();
+    /* patOrig: 原始图案(不可变); patCur: 当前生效方向(旋转时改副本) */
+    dragState = {
+        gameInstance, me, obj,
+        patOrig: pat, patCur: { name: pat.name, type: pat.type,
+            w: pat.w, h: pat.h },
+        patIdx, ghost: null, moved: false, rotFired: false,
+        x0: e.clientX, y0: e.clientY,
+    };
+    dragState.ghost = buildAttackGhostEl(dragState.patCur);
+    document.body.appendChild(dragState.ghost);
     moveAttackGhost(e);
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
-    document.addEventListener('pointermove', moveAttackGhost); document.addEventListener('pointerup', dropAttack);
+    document.addEventListener('pointermove', moveAttackGhost);
+    document.addEventListener('pointerup', dropAttack);
     document.addEventListener('pointercancel', cancelAttackDrag);
 }
 
@@ -588,37 +681,72 @@ function cancelAttackDrag() {
       while (dragState.cells && dragState.cells.length) { const x = dragState.cells.pop(); if (x.remove) x.remove(); }
       dragState = null; }
 }
-
 function moveAttackGhost(e) {
     if (!dragState || !dragState.ghost) return;
-    if (!dragState.moved && (Math.abs(e.clientX - dragState.x0) > 6 || Math.abs(e.clientY - dragState.y0) > 6)) dragState.moved = true;
+    if (!dragState.moved && (Math.abs(e.clientX - dragState.x0) > 6
+            || Math.abs(e.clientY - dragState.y0) > 6))
+        dragState.moved = true;
+
+    /* 旋转区: 进入一次触发旋转, 需移出后再次进入才能再转 */
+    const rz = document.getElementById('attack-rotate');
+    let inside = false;
+    if (rz) {
+        const rc = rz.getBoundingClientRect();
+        inside = e.clientX >= rc.left && e.clientX <= rc.right
+            && e.clientY >= rc.top && e.clientY <= rc.bottom;
+        if (inside && !dragState.rotFired) {
+            dragState.rotFired = true;
+            rotateDragPattern();   /* 只交换 w/h + 重建 ghost */
+        } else if (!inside && dragState.rotFired) {
+            dragState.rotFired = false;   /* 移出后重新武装 */
+        }
+        if (inside) {
+            rz.style.borderColor = '#4CAF50';
+            rz.style.background = 'rgba(76,175,80,0.28)';
+            rz.style.boxShadow = '0 0 14px rgba(76,175,80,0.7)';
+        } else {
+            rz.style.borderColor = '#3498db';
+            rz.style.background = 'rgba(10,15,10,0.9)';
+            rz.style.boxShadow = 'none';
+        }
+    }
+
+    /* ghost 位置跟随指针: 居中于指针, 旋转后尺寸变了再算一次 */
     const rect = dragState.ghost.getBoundingClientRect();
-    dragState.ghost.style.left = (e.clientX - rect.width / 2) + 'px'; dragState.ghost.style.top = (e.clientY - rect.height / 2) + 'px';
+    dragState.ghost.style.left = (e.clientX - rect.width / 2) + 'px';
+    dragState.ghost.style.top = (e.clientY - rect.height / 2) + 'px';
+
     renderAttackCells(e);
 }
-
 function renderAttackCells(e) {
     if (typeof document === 'undefined') return;
     const ds = dragState; if (!ds) return;
     ds.cells = ds.cells || [];
     while (ds.cells.length) { const x = ds.cells.pop(); if (x.remove) x.remove(); }
     const g2 = ds.gameInstance, me = ds.me;
+    const pat = ds.patCur;                     /* ← 改这里 */
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     for (const b of (g2.hs && g2.hs.boards) || []) {
         if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
         const rc = b.cv.getBoundingClientRect();
-        if (e.clientX < rc.left || e.clientX > rc.right || e.clientY < rc.top || e.clientY > rc.bottom) continue;
+        if (e.clientX < rc.left || e.clientX > rc.right
+            || e.clientY < rc.top || e.clientY > rc.bottom) continue;
         const cellW = rc.width / AB, cellH = rc.height / AB;
         const centerC = Math.floor((e.clientX - rc.left) / cellW);
         const centerR = Math.floor((e.clientY - rc.top) / cellH);
         const sx = window.scrollX || 0, sy = window.scrollY || 0;
-        for (let r = 0; r < ds.pat.h; r++)
-            for (let c = 0; c < ds.pat.w; c++) {
-                const nr = centerR - Math.floor(ds.pat.h / 2) + r;
-                const nc = centerC - Math.floor(ds.pat.w / 2) + c;
+        for (let r = 0; r < pat.h; r++)         /* ← 改这里 */
+            for (let c = 0; c < pat.w; c++) {   /* ← 改这里 */
+                const nr = centerR - Math.floor(pat.h / 2) + r;
+                const nc = centerC - Math.floor(pat.w / 2) + c;
                 if (nr < 0 || nr >= AB || nc < 0 || nc >= AB) continue;
                 const d = document.createElement('div');
-                d.style.cssText = 'position:absolute;pointer-events:none;z-index:424;background:rgba(255,255,255,.45);border:1px solid rgba(255,255,255,.7);left:' + Math.round(rc.left + nc * cellW + sx) + 'px;top:' + Math.round(rc.top + nr * cellH + sy) + 'px;width:' + Math.round(cellW) + 'px;height:' + Math.round(cellH) + 'px;';
+                d.style.cssText = 'position:absolute;pointer-events:none;'
+                    + 'z-index:424;background:rgba(255,255,255,.45);'
+                    + 'border:1px solid rgba(255,255,255,.7);left:'
+                    + Math.round(rc.left + nc * cellW + sx) + 'px;top:'
+                    + Math.round(rc.top + nr * cellH + sy) + 'px;width:'
+                    + Math.round(cellW) + 'px;height:' + Math.round(cellH) + 'px;';
                 document.body.appendChild(d);
                 ds.cells.push(d);
             }
@@ -627,21 +755,39 @@ function renderAttackCells(e) {
 }
 
 function dropAttack(e) {
-    document.removeEventListener('pointermove', moveAttackGhost); document.removeEventListener('pointerup', dropAttack);
+    document.removeEventListener('pointermove', moveAttackGhost);
+    document.removeEventListener('pointerup', dropAttack);
     document.removeEventListener('pointercancel', cancelAttackDrag);
-    if (!dragState) return; if (dragState.ghost) dragState.ghost.remove();
-    while (dragState.cells && dragState.cells.length) { const x = dragState.cells.pop(); if (x.remove) x.remove(); }
-    const { gameInstance, me, obj, pat, patIdx } = dragState;
-    if (!dragState.moved || (me._usedCols && me._usedCols.has(obj.key))) { dragState = null; return; }
+    if (!dragState) return;
+    if (dragState.ghost) dragState.ghost.remove();
+    while (dragState.cells && dragState.cells.length) {
+        const x = dragState.cells.pop(); if (x.remove) x.remove();
+    }
+    /* 清旋转区高亮 */
+    const rz = document.getElementById('attack-rotate');
+    if (rz) {
+        rz.style.borderColor = '#3498db';
+        rz.style.background = 'rgba(10,15,10,0.9)';
+        rz.style.boxShadow = 'none';
+    }
+
+    const { gameInstance, me, obj, patCur, patIdx } = dragState;
+    if (!dragState.moved || (me._usedCols && me._usedCols.has(obj.key))) {
+        dragState = null; return;
+    }
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     for (const b of (gameInstance.hs && gameInstance.hs.boards) || []) {
         if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
         const rc = b.cv.getBoundingClientRect();
-        if (e.clientX < rc.left || e.clientX > rc.right || e.clientY < rc.top || e.clientY > rc.bottom) continue;
+        if (e.clientX < rc.left || e.clientX > rc.right
+            || e.clientY < rc.top || e.clientY > rc.bottom) continue;
         const cellW = rc.width / AB;
         const centerC = Math.floor((e.clientX - rc.left) / cellW);
         const centerR = Math.floor((e.clientY - rc.top) / (rc.height / AB));
-        executeAreaAttack(gameInstance, me, b.P, centerR - Math.floor(pat.h / 2), centerC - Math.floor(pat.w / 2), pat, obj);
+        executeAreaAttack(gameInstance, me, b.P,
+            centerR - Math.floor(patCur.h / 2),
+            centerC - Math.floor(patCur.w / 2),
+            patCur, obj);
         me._usedPatterns.add(obj.key + '_' + patIdx);
         if (!me._usedCols) me._usedCols = new Set();
         me._usedCols.add(obj.key);
