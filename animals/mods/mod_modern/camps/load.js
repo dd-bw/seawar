@@ -931,7 +931,11 @@ function playRadarAnim(cv, startR, startC, pat, onDone) {
         const r1 = maxRad * p;
         ctx.strokeStyle = 'rgba(100,190,255,' + (1 - p * 0.6) + ')';
         ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(cx, cy, r1, 0, 7); ctx.stroke();
+        if (r1 > 0) {
+            ctx.beginPath();
+            ctx.arc(cx, cy, r1, 0, 7);
+            ctx.stroke();
+        }
         // 副波（延迟 0.25 扩散）
         if (p > 0.25) {
             const pp = (p - 0.25) / 0.75;
@@ -978,6 +982,7 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
     const hcv = hb && hb.cv;
 
     /* ===== 通用收尾：出局判定 / 殉爆 / 击沉记录 / 换人 ===== */
+    let reconFound = false;
     const finish = () => {
         if (P.objs.every(o => !o.placed || o.sunk())) {
             P.alive = false;
@@ -1022,7 +1027,6 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
 
     /* ===== 侦查：整体雷达扫描 ===== */
     if (pat.type === 'recon') {
-        let reconFound = false;
         // 1. 先算每格结果（破隐逻辑在这里扣 stealth）
         const results = targets.map(([nr, nc]) => {
             const covers = P.objs.filter(o => o.placed
