@@ -922,7 +922,7 @@ function playRadarAnim(cv, startR, startC, pat, onDone) {
         ? requestAnimationFrame : fn => setTimeout(fn, 16);
 
     function frame(now) {
-        const p = Math.min(1, (now - t0) / DUR);
+        const p =Math.max( Math.min(1, (now - t0) / DUR));
         ctx.clearRect(0, 0, ov.width, ov.height);
         // 区域半透明蓝填充
         ctx.fillStyle = 'rgba(60,140,255,' + (0.22 * (1 - p)) + ')';
