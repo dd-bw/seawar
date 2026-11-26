@@ -800,90 +800,49 @@ function dropAttack(e) {
 /* 全局开关：调试或"快速模式"设 false 即跳过动画、走原逻辑 */
 M.animEnabled = true;
 
-/* 炮弹空袭：黑色圆柱体从地图左上外侧 45° 砸向 (r,c)，
- * 落点爆炸后回调；覆盖层自毁，不污染棋盘 */
 function playShellAnim(cv, r, c, onDone) {
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     const CS = (typeof CELL !== 'undefined' ? CELL : 22);
     if (!cv || !M.animEnabled) { onDone && onDone(); return; }
     const rect = cv.getBoundingClientRect();
     const cellW = rect.width / AB, cellH = rect.height / AB;
-    // 目标点（视口坐标；覆盖层 position:fixed 同用视口坐标）
     const ex = rect.left + (c + 0.5) * cellW;
     const ey = rect.top + (r + 0.5) * cellH;
-    // 起点：左上外侧，45° 方向（视口坐标 -1,-1 即左上）
-    const dist = Math.max(window.innerWidth, window.innerHeight) * 1.1;
-    const sx = ex - dist, sy = ey - dist;
+    
+    // 起点：从海图正上方降落
+    const sx = rect.left + rect.width / 2;
+    const sy = rect.top - CS * 2;
 
     const ov = document.createElement('canvas');
     ov.width = window.innerWidth;
     ov.height = window.innerHeight;
-    ov.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;'
-        + 'pointer-events:none;z-index:299;';
-    ov.setAttribute('data-mod-ui', 'mod_modern');   // 切换模组时随标记清理
+    ov.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none;z-index:299;';
+    ov.setAttribute('data-mod-ui', 'mod_modern');
     document.body.appendChild(ov);
     const ctx = ov.getContext('2d');
 
     const t0 = performance.now();
-    const FLY = 360;    // 飞行时长
-    const BOOM = 320;   // 爆炸时长
-    const raf = typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame : fn => setTimeout(fn, 16);
-
-    function drawShell(x, y) {
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate(Math.PI / 4);            // 弹体沿 45° 指向右下
-        // 拖尾
-        ctx.fillStyle = 'rgba(90,90,90,0.4)';
-        ctx.beginPath();
-        ctx.ellipse(-22, 0, 14, 5, 0, 0, 7);
-        ctx.fill();
-        // 黑色圆柱体主体
-        ctx.fillStyle = '#0a0a0a';
-        ctx.beginPath();
-        ctx.ellipse(0, 0, 22, 9, 0, 0, 7);
-        ctx.fill();
-        // 圆柱高光（立体感）
-        ctx.fillStyle = 'rgba(200,200,200,0.22)';
-        ctx.beginPath();
-        ctx.ellipse(-2, -3.5, 18, 3, 0, 0, 7);
-        ctx.fill();
-        // 弹头
-        ctx.fillStyle = '#555';
-        ctx.beginPath();
-        ctx.arc(18, 0, 8, 0, 7);
-        ctx.fill();
-        ctx.restore();
-    }
+    const FLY = 260; // 飞行时长
+    const BOOM = 450; // 爆炸时长
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : fn => setTimeout(fn, 16);
 
     function frame(now) {
-        const t = now - t0;
+        const t = Math.max(0, now - t0);
         ctx.clearRect(0, 0, ov.width, ov.height);
         if (t < FLY) {
-            const k = t / FLY;
-            const ease = k * k;             // 重力加速下落
-            drawShell(sx + (ex - sx) * ease, sy + (ey - sy) * ease);
+            const k = Math.min(1, t / FLY);
+            const x = sx + (ex - sx) * k;
+            const y = sy + (ey - sy) * k;
+            ctx.fillStyle = '#222';
+            ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill();
             raf(frame);
         } else if (t < FLY + BOOM) {
             const p = (t - FLY) / BOOM;
-            // 爆炸外环
-            ctx.strokeStyle = 'rgba(255,140,30,' + (1 - p) + ')';
+            ctx.strokeStyle = 'rgba(255,120,20,' + (1 - p) + ')';
             ctx.lineWidth = 4;
             ctx.beginPath(); ctx.arc(ex, ey, 4 + p * CS * 1.3, 0, 7); ctx.stroke();
-            // 核心闪光
-            ctx.fillStyle = 'rgba(255,230,120,' + (0.9 * (1 - p)) + ')';
+            ctx.fillStyle = 'rgba(255,220,80,' + (0.9 * (1 - p)) + ')';
             ctx.beginPath(); ctx.arc(ex, ey, (1 - p) * CS * 0.7, 0, 7); ctx.fill();
-            // 火花飞溅
-            for (let i = 0; i < 6; i++) {
-                const a = (i / 6) * Math.PI * 2;
-                const rad = p * CS * 1.2;
-                ctx.fillStyle = 'rgba(255,180,60,' + (1 - p) + ')';
-                ctx.beginPath();
-                ctx.arc(ex + Math.cos(a) * rad, ey + Math.sin(a) * rad,
-                    2.5 * (1 - p) + 1, 0, 7);
-                ctx.fill();
-            }
             raf(frame);
         } else {
             ov.remove();
@@ -987,6 +946,22 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
         if (P.objs.every(o => !o.placed || o.sunk())) {
             P.alive = false;
             gameInstance.setStatus(me.name + ' 摧毁了 ' + P.name + '！');
+            
+            // 👇 生成“菜”字覆盖层
+            const hb = gameInstance.hs && gameInstance.hs.boards.find(q => q.P === P);
+            if (hb && hb.box) {
+                if (!hb.box.querySelector('.mw-cai')) {
+                    if (getComputedStyle(hb.box).position === 'static') {
+                        hb.box.style.position = 'relative';
+                    }
+                    const cai = document.createElement('div');
+                    cai.className = 'mw-cai';
+                    cai.textContent = '菜';
+                    cai.style.cssText = 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-15deg);font-size:140px;font-weight:900;color:rgba(255,30,30,0.85);text-shadow:0 0 20px #000, 6px 6px 0 #000;z-index:9999;pointer-events:none;font-family:"Microsoft YaHei","PingFang SC",sans-serif;';
+                    hb.box.appendChild(cai);
+                }
+            }
+            // 👆
         } else if (pat.type === 'recon') {
             gameInstance.setStatus(reconFound ? '发现目标' : '未发现');
         } else {
