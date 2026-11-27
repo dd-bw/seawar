@@ -12,7 +12,8 @@
  *       desc    军火库详情; hidden true=不入军火库(「部署:」召唤单位);
  *       grid_width 图片里多少像素对应一格(默认 45); offset 图片在 shape 上的
  *                 平移 [x,y](格); dock_img 物体坞专用图(缺省用主图);
- *                 dock_rate 坞里缩放倍率(默认 1); dock_offset 坞里偏移(px)
+ *                 dock_rate 坞里缩放倍率(默认 1); dock_offset 坞里偏移(px);
+ *                 killed_img 击沉显示图(缺省用主图)
  *       img     图片文件名(在 mod_modern/img/ 下), 省略取 id 推导;
  *       grid_width 图片里多少像素对应一格(默认 45), 密度绘制基准;
  *       offset    图片平移 [x,y] (单位: 格, 正=右下/负=左上, 默认 [0,0]) */

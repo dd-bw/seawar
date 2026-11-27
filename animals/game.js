@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-148';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-149';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -848,14 +848,11 @@ function loadImgs(cb) {
     cb();
   };
   const finish = () => { if (--left === 0) done(); };
-  /* 多候选路径: 模组 img/ 目录(主路径) → 相对页 → 中文显式编码 → 域名根 */
-  const paths = d => [
-    ...(d.img ? [d.img] : []),   // 模组物品: <base>mods/<dir>/img/xx.png
-    'img/' + d.name + '.png',
-    'img/' + encodeURIComponent(d.name) + '.png',
-    './img/' + d.name + '.png',
-    '/img/' + d.name + '.png',
-  ];
+  /* 多候选路径: 显式 img(模组) → 相对页 → 域名根。
+   * 有显式 img 的不再追加 img/名字 fallback(消除无谓 404);
+   * 无显式的(标准内置物体)只试原名与根路径两条, 去掉编码/./ 重复噪音 */
+  const paths = d => d.img ? [d.img]
+    : ['img/' + d.name + '.png', '/img/' + d.name + '.png'];
   /* 图片直接用 <img> 取对应路径(不走 fetch): file:// 双击与 HTTP
    * 同一条路径, 无 CORS 问题, 也不产生多余的失败请求 */
   const tryImg = (d, ps, i) => {
@@ -897,6 +894,15 @@ function loadImgs(cb) {
     tryImg({ key: d.key + '::dock', name: d.dock_img, img: d.dock_img,
       _gw: CELL, _silent: true }, paths({ img: d.dock_img,
       name: d.dock_img }), 0);
+  }
+  /* killed_img: 击沉显示图(可选) —— 载入到 IMG[key::killed], 失败静默
+   * 回退主图; 与主图同密度(grid_width)预缩放, 走同一棋盘绘制管线 */
+  for (const d of OBJECTS) {
+    if (!d.killed_img) continue;
+    left++;
+    tryImg({ key: d.key + '::killed', name: d.killed_img,
+      img: d.killed_img, _gw: d._gw || 45, _silent: true },
+      [d.killed_img], 0);
   }
   /* 苍蝇图: 属于 fly_mod 模组, 仅在 fly_mod 已装配时从其 img/ 加载
    * (与 M.imgBase 同规则: modBase + 目录名 + img/) */
@@ -1946,7 +1952,7 @@ class Game {
     ctx.strokeRect(1, 1, A_BOARD * CELL - 2, A_BOARD * CELL - 2);
   }
 
-  _drawObjImg(ctx, key, rot, mirror, r0, c0, alpha) {
+  _drawObjImg(ctx, key, rot, mirror, r0, c0, alpha, killed) {
     if (key === 'fly') {   // 苍蝇: 1×1 原图直绘(无朝向/镜像)
       const fim = IMG.fly;
       if (alpha != null) ctx.globalAlpha = alpha;
@@ -1959,7 +1965,10 @@ class Game {
       if (alpha != null) ctx.globalAlpha = 1;
       return;
     }
-    const im = IMG[key];
+    /* 击沉显示图: 被打出来 → killed_img; 没写/未击沉 → 原图 */
+    const im0 = IMG[key];
+    const kim = killed ? IMG[key + '::killed'] : null;
+    const im = (kim && kim.complete && kim.naturalWidth) ? kim : im0;
     const def = OBJECTS.find(d => d.key === key);
     /* 密度兜底: OBJECTS 条目经任何路径重建都可能丢 _gw ——
      * 绘制前从 camp 定义(grid_width)回填, 无定义默认 45 */
@@ -2166,7 +2175,8 @@ class Game {
     }
     for (const o of placed) {
       if (o.key === 'train' && o._tilt) this._drawTilted(ctx, o);
-      else this._drawObjImg(ctx, o.key, o.rot, o.mirror, o.r, o.c);
+      else this._drawObjImg(ctx, o.key, o.rot, o.mirror, o.r, o.c,
+        null, o.sunk && o.sunk());   // 击沉的显示 killed_img
     }
     // 圈/叉最上层; 击沉物体的格子不画圈叉(改显物体图像)
     this._drawMarks(ctx, this.enemyMoves,
@@ -2379,9 +2389,14 @@ class Game {
                               r: o.r, c: o.c });
       }
       const recs = _sortSunk(sunkRecs);
+      /* 击沉集合: 被打出来的显示 killed_img, 没打出来(含打一半)的显示原图 */
+      const sunkSet = new Set((this._sunkByTarget[uid] || [])
+        .map(rec => rec.key ? rec.key : (rec.obj && rec.obj.key))
+        .filter(Boolean));
       for (const rec of recs)
         if (rec.key) this._drawObjImg(ctx, rec.key, rec.rot, rec.mirror,
-                                      rec.r, rec.c, 1);
+                                      rec.r, rec.c, 1,
+                                      sunkSet.has(rec.key));
       this._drawMarks(ctx, moves, _sunkSkip(recs.filter(q => q.key)));
     }
   }
@@ -3339,14 +3354,17 @@ class Game {
       }
     // 战败即亮: 玩家出局立即亮出其部署(不等终局); over 全部亮出(含最后战败者与胜者)
     if (this.phase === 'over' || P.alive === false) {
+      const sunkKeys = new Set((this._sunkByTarget[P.uid] || [])
+        .map(q => q.key).filter(Boolean));
       for (const o of P.objs)
-        if (o.placed) this._drawObjImg(ctx, o.key, o.rot, o.mirror, o.r, o.c);
+        if (o.placed) this._drawObjImg(ctx, o.key, o.rot, o.mirror, o.r, o.c,
+          null, sunkKeys.has(o.key));   // 被打出来的显示 killed_img
       if (this.flyOn && P.fly)
         this._drawObjImg(ctx, 'fly', 0, 0, P.fly.r, P.fly.c);
     }
     const recs = (this._sunkByTarget[P.uid] || []).filter(q => q.key);
     for (const q of recs)
-      this._drawObjImg(ctx, q.key, q.rot, q.mirror, q.r, q.c, 1);
+      this._drawObjImg(ctx, q.key, q.rot, q.mirror, q.r, q.c, 1, true);
     this._drawMarks(ctx, P.moves, _sunkSkip(recs));
     ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 1;
     for (let i = 1; i < A_BOARD; i++) {

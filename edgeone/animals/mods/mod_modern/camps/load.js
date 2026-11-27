@@ -151,6 +151,7 @@ M.finalize = function () {
                     _gw: u.grid_width || 45, _off: Array.isArray(u.offset) ? u.offset : [0, 0],
                     dock_img: u.dock_img, dock_rate: u.dock_rate,
                     dock_offset: Array.isArray(u.dock_offset) ? u.dock_offset : [0, 0],
+                    killed_img: u.killed_img,
                     _fitImg: true });
                 rules.layers[u.id] = { layers: ['lower'],
                     pick: [{ if: { always: true }, layer: 'lower' }],
@@ -189,7 +190,9 @@ M.finalize = function () {
                         cells: o.shape, _adj: o.adj, img: o.img,
                         _gw: o._gw, _off: Array.isArray(o._off) ? o._off : [0, 0], _fitImg: o._fitImg,
                         dock_img: o.dock_img, dock_rate: o.dock_rate,
-                        dock_offset: Array.isArray(o.dock_offset) ? o.dock_offset : [0, 0] });
+                        dock_offset: Array.isArray(o.dock_offset) ? o.dock_offset : [0, 0],
+                        killed_img: o.killed_img,
+                        killed_img: o.killed_img });
             }
         } catch (e) {}
     }
@@ -459,6 +462,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                         dock_rate: o.dock_rate || (u && u.dock_rate),
                         dock_offset: Array.isArray(o.dock_offset) ? o.dock_offset
                           : (Array.isArray(u && u.dock_offset) ? u.dock_offset : [0, 0]),
+                        killed_img: o.killed_img || (u && u.killed_img),
                         img: o._img
                             || ((u && u.img) ? M.imgBase() + u.img
                                 : M.unitImg({ id: o.key })) });
@@ -539,45 +543,138 @@ function createModernLobby() {
 /* ---- 攻击坞 / 拖拽 / 区域攻击(甲弹对抗+侦查+殉爆) ---- */
 let dragState = null;
 function updateAttackDock(gameInstance) {
-    let dock = document.getElementById('attack-dock');
-    if (gameInstance.phase !== 'battle') { if (dock) dock.remove(); return; }
+    let wrapper = document.getElementById('attack-hud');
+    if (gameInstance.phase !== 'battle') {
+        if (wrapper) wrapper.remove();
+        return;
+    }
     const me = gameInstance._hsCur(); if (!me) return;
     if (!me._usedPatterns) me._usedPatterns = new Set();
-    if (!dock) { dock = document.createElement('div'); dock.id = 'attack-dock'; dock.setAttribute('data-mod-ui', 'mod_modern'); dock.style.cssText = 'position:fixed;bottom:15px;left:50%;transform:translateX(-50%);z-index:9000;display:flex;gap:20px;background:rgba(10,15,10,0.9);padding:15px 25px;border-radius:12px;border:2px solid #3498db;'; document.body.appendChild(dock); }
-    if (dock.dataset.cur !== me.uid) { me._usedCols = new Set(); dock.dataset.cur = me.uid; }
+
+    /* 外层容器: 横向 flex, 左=攻击坞 右=旋转区, 高度互相对齐 */
+    if (!wrapper) {
+        wrapper = document.createElement('div');
+        wrapper.id = 'attack-hud';
+        wrapper.setAttribute('data-mod-ui', 'mod_modern');
+        wrapper.style.cssText = 'position:fixed;bottom:15px;left:50%;'
+            + 'transform:translateX(-50%);z-index:9000;display:flex;'
+            + 'gap:16px;align-items:stretch;';
+        document.body.appendChild(wrapper);
+
+        const dock = document.createElement('div');
+        dock.id = 'attack-dock';
+        dock.setAttribute('data-mod-ui', 'mod_modern');
+        dock.style.cssText = 'display:flex;gap:20px;'
+            + 'background:rgba(10,15,10,0.9);padding:15px 25px;'
+            + 'border-radius:12px;border:2px solid #3498db;';
+        wrapper.appendChild(dock);
+
+        const rot = document.createElement('div');
+        rot.id = 'attack-rotate';
+        rot.setAttribute('data-mod-ui', 'mod_modern');
+        rot.style.cssText = 'background:rgba(10,15,10,0.9);padding:12px;'
+            + 'border-radius:12px;border:2px solid #3498db;'
+            + 'display:flex;flex-direction:column;align-items:center;'
+            + 'justify-content:center;color:#8ac;font-size:13px;'
+            + 'text-align:center;width:110px;min-height:110px;'
+            + 'box-sizing:border-box;transition:all 0.15s;'
+            + 'user-select:none;';
+        rot.innerHTML = '<div style="font-size:40px;line-height:1;'
+            + 'font-weight:300;">\u27F3</div>'
+            + '<div style="margin-top:8px;font-size:12px;line-height:1.4;">'
+            + '拖到这里<br>旋转90\u00B0</div>';
+        wrapper.appendChild(rot);
+    }
+
+    const dock = document.getElementById('attack-dock');
+    if (!dock) return;
+    if (dock.dataset.cur !== me.uid) {
+        me._usedCols = new Set();
+        dock.dataset.cur = me.uid;
+    }
     dock.innerHTML = '';
+
     me.objs.forEach(obj => {
-        if (!obj.placed || obj.sunk() || !obj.patterns || obj.patterns.length === 0) return;
-        const unitCol = document.createElement('div'); unitCol.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:8px;';
-        unitCol.innerHTML = `<div style="color:#fff;font-size:14px;font-weight:bold;">${obj.name}</div>`;
+        if (!obj.placed || obj.sunk() || !obj.patterns
+            || obj.patterns.length === 0) return;
+        const unitCol = document.createElement('div');
+        unitCol.style.cssText = 'display:flex;flex-direction:column;'
+            + 'align-items:center;gap:8px;';
+        unitCol.innerHTML = '<div style="color:#fff;font-size:14px;'
+            + 'font-weight:bold;">' + obj.name + '</div>';
         obj.patterns.forEach((pat, idx) => {
             const btn = document.createElement('div');
-            const isUsed = me._usedPatterns.has(obj.key + '_' + idx) || (me._usedCols && me._usedCols.has(obj.key));
-            btn.style.cssText = `padding:8px 12px;border-radius:6px;font-size:14px;cursor:${isUsed ? 'not-allowed' : 'pointer'};border:2px solid; width:100px; text-align:center; font-weight:bold; touch-action:none; user-select:none;`;
+            const isUsed = me._usedPatterns.has(obj.key + '_' + idx)
+                || (me._usedCols && me._usedCols.has(obj.key));
+            btn.style.cssText = 'padding:8px 12px;border-radius:6px;'
+                + 'font-size:14px;cursor:' + (isUsed ? 'not-allowed' : 'pointer')
+                + ';border:2px solid;width:100px;text-align:center;'
+                + 'font-weight:bold;touch-action:none;user-select:none;';
             btn.innerHTML = pat.name;
-            if (isUsed) { btn.style.background = '#333'; btn.style.color = '#666'; btn.style.borderColor = '#444'; }
-            else {
-                btn.style.background = pat.type === 'attack' ? '#4a1515' : '#15304a'; btn.style.color = pat.type === 'attack' ? '#ff6b6b' : '#6bafff'; btn.style.borderColor = pat.type === 'attack' ? '#ff2422' : '#3498db';
-                btn.onpointerdown = (e) => startAttackDrag(e, gameInstance, me, obj, pat, idx);
+            if (isUsed) {
+                btn.style.background = '#333';
+                btn.style.color = '#666';
+                btn.style.borderColor = '#444';
+            } else {
+                btn.style.background = pat.type === 'attack'
+                    ? '#4a1515' : '#15304a';
+                btn.style.color = pat.type === 'attack' ? '#ff6b6b' : '#6bafff';
+                btn.style.borderColor = pat.type === 'attack' ? '#ff2422' : '#3498db';
+                btn.onpointerdown = e => startAttackDrag(e, gameInstance,
+                    me, obj, pat, idx);
             }
             unitCol.appendChild(btn);
         });
         dock.appendChild(unitCol);
     });
 }
+/* 按当前图案尺寸构建拖拽 ghost(旋转后重新调用即重建) */
+function buildAttackGhostEl(pat) {
+    const ghost = document.createElement('div');
+    ghost.setAttribute('data-mod-ui', 'mod_modern');
+    ghost.style.cssText = 'position:fixed;pointer-events:none;z-index:9999;'
+        + 'display:grid;grid-template-columns:repeat(' + pat.w + ','
+        + g.CELL + 'px);grid-template-rows:repeat(' + pat.h + ','
+        + g.CELL + 'px);gap:1px;opacity:0.7;';
+    for (let r = 0; r < pat.h; r++)
+        for (let c = 0; c < pat.w; c++)
+            ghost.innerHTML += '<div style="background:'
+                + (pat.type === 'attack'
+                    ? 'rgba(255,50,50,0.5)' : 'rgba(50,150,255,0.5)')
+                + ';border:1px solid #fff;"></div>';
+    return ghost;
+}
 
+/* 交换宽高(顺时针 90°); 重建 ghost 但位置由调用方随后刷新 */
+function rotateDragPattern() {
+    if (!dragState) return;
+    const cur = dragState.patCur;
+    dragState.patCur = {
+        name: cur.name, type: cur.type,
+        w: cur.h, h: cur.w,
+    };
+    if (dragState.ghost) dragState.ghost.remove();
+    dragState.ghost = buildAttackGhostEl(dragState.patCur);
+    document.body.appendChild(dragState.ghost);
+}
 function startAttackDrag(e, gameInstance, me, obj, pat, patIdx) {
     if (!obj.placed || obj.sunk()) return;
     if (me._usedCols && me._usedCols.has(obj.key)) return;
-    e.preventDefault(); dragState = { gameInstance, me, obj, pat, patIdx, ghost: null, moved: false, x0: e.clientX, y0: e.clientY };
-    const ghost = document.createElement('div');
-    ghost.setAttribute('data-mod-ui', 'mod_modern');
-    ghost.style.cssText = `position:fixed;pointer-events:none;z-index:9999;display:grid;grid-template-columns:repeat(${pat.w}, ${g.CELL}px);grid-template-rows:repeat(${pat.h}, ${g.CELL}px);gap:1px;opacity:0.7;`;
-    for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) ghost.innerHTML += `<div style="background:${pat.type === 'attack' ? 'rgba(255,50,50,0.5)' : 'rgba(50,150,255,0.5)'};border:1px solid #fff;"></div>`;
-    document.body.appendChild(ghost); dragState.ghost = ghost;
+    e.preventDefault();
+    /* patOrig: 原始图案(不可变); patCur: 当前生效方向(旋转时改副本) */
+    dragState = {
+        gameInstance, me, obj,
+        patOrig: pat, patCur: { name: pat.name, type: pat.type,
+            w: pat.w, h: pat.h },
+        patIdx, ghost: null, moved: false, rotFired: false,
+        x0: e.clientX, y0: e.clientY,
+    };
+    dragState.ghost = buildAttackGhostEl(dragState.patCur);
+    document.body.appendChild(dragState.ghost);
     moveAttackGhost(e);
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
-    document.addEventListener('pointermove', moveAttackGhost); document.addEventListener('pointerup', dropAttack);
+    document.addEventListener('pointermove', moveAttackGhost);
+    document.addEventListener('pointerup', dropAttack);
     document.addEventListener('pointercancel', cancelAttackDrag);
 }
 
@@ -588,37 +685,72 @@ function cancelAttackDrag() {
       while (dragState.cells && dragState.cells.length) { const x = dragState.cells.pop(); if (x.remove) x.remove(); }
       dragState = null; }
 }
-
 function moveAttackGhost(e) {
     if (!dragState || !dragState.ghost) return;
-    if (!dragState.moved && (Math.abs(e.clientX - dragState.x0) > 6 || Math.abs(e.clientY - dragState.y0) > 6)) dragState.moved = true;
+    if (!dragState.moved && (Math.abs(e.clientX - dragState.x0) > 6
+            || Math.abs(e.clientY - dragState.y0) > 6))
+        dragState.moved = true;
+
+    /* 旋转区: 进入一次触发旋转, 需移出后再次进入才能再转 */
+    const rz = document.getElementById('attack-rotate');
+    let inside = false;
+    if (rz) {
+        const rc = rz.getBoundingClientRect();
+        inside = e.clientX >= rc.left && e.clientX <= rc.right
+            && e.clientY >= rc.top && e.clientY <= rc.bottom;
+        if (inside && !dragState.rotFired) {
+            dragState.rotFired = true;
+            rotateDragPattern();   /* 只交换 w/h + 重建 ghost */
+        } else if (!inside && dragState.rotFired) {
+            dragState.rotFired = false;   /* 移出后重新武装 */
+        }
+        if (inside) {
+            rz.style.borderColor = '#4CAF50';
+            rz.style.background = 'rgba(76,175,80,0.28)';
+            rz.style.boxShadow = '0 0 14px rgba(76,175,80,0.7)';
+        } else {
+            rz.style.borderColor = '#3498db';
+            rz.style.background = 'rgba(10,15,10,0.9)';
+            rz.style.boxShadow = 'none';
+        }
+    }
+
+    /* ghost 位置跟随指针: 居中于指针, 旋转后尺寸变了再算一次 */
     const rect = dragState.ghost.getBoundingClientRect();
-    dragState.ghost.style.left = (e.clientX - rect.width / 2) + 'px'; dragState.ghost.style.top = (e.clientY - rect.height / 2) + 'px';
+    dragState.ghost.style.left = (e.clientX - rect.width / 2) + 'px';
+    dragState.ghost.style.top = (e.clientY - rect.height / 2) + 'px';
+
     renderAttackCells(e);
 }
-
 function renderAttackCells(e) {
     if (typeof document === 'undefined') return;
     const ds = dragState; if (!ds) return;
     ds.cells = ds.cells || [];
     while (ds.cells.length) { const x = ds.cells.pop(); if (x.remove) x.remove(); }
     const g2 = ds.gameInstance, me = ds.me;
+    const pat = ds.patCur;                     /* ← 改这里 */
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     for (const b of (g2.hs && g2.hs.boards) || []) {
         if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
         const rc = b.cv.getBoundingClientRect();
-        if (e.clientX < rc.left || e.clientX > rc.right || e.clientY < rc.top || e.clientY > rc.bottom) continue;
+        if (e.clientX < rc.left || e.clientX > rc.right
+            || e.clientY < rc.top || e.clientY > rc.bottom) continue;
         const cellW = rc.width / AB, cellH = rc.height / AB;
         const centerC = Math.floor((e.clientX - rc.left) / cellW);
         const centerR = Math.floor((e.clientY - rc.top) / cellH);
         const sx = window.scrollX || 0, sy = window.scrollY || 0;
-        for (let r = 0; r < ds.pat.h; r++)
-            for (let c = 0; c < ds.pat.w; c++) {
-                const nr = centerR - Math.floor(ds.pat.h / 2) + r;
-                const nc = centerC - Math.floor(ds.pat.w / 2) + c;
+        for (let r = 0; r < pat.h; r++)         /* ← 改这里 */
+            for (let c = 0; c < pat.w; c++) {   /* ← 改这里 */
+                const nr = centerR - Math.floor(pat.h / 2) + r;
+                const nc = centerC - Math.floor(pat.w / 2) + c;
                 if (nr < 0 || nr >= AB || nc < 0 || nc >= AB) continue;
                 const d = document.createElement('div');
-                d.style.cssText = 'position:absolute;pointer-events:none;z-index:424;background:rgba(255,255,255,.45);border:1px solid rgba(255,255,255,.7);left:' + Math.round(rc.left + nc * cellW + sx) + 'px;top:' + Math.round(rc.top + nr * cellH + sy) + 'px;width:' + Math.round(cellW) + 'px;height:' + Math.round(cellH) + 'px;';
+                d.style.cssText = 'position:absolute;pointer-events:none;'
+                    + 'z-index:424;background:rgba(255,255,255,.45);'
+                    + 'border:1px solid rgba(255,255,255,.7);left:'
+                    + Math.round(rc.left + nc * cellW + sx) + 'px;top:'
+                    + Math.round(rc.top + nr * cellH + sy) + 'px;width:'
+                    + Math.round(cellW) + 'px;height:' + Math.round(cellH) + 'px;';
                 document.body.appendChild(d);
                 ds.cells.push(d);
             }
@@ -627,21 +759,39 @@ function renderAttackCells(e) {
 }
 
 function dropAttack(e) {
-    document.removeEventListener('pointermove', moveAttackGhost); document.removeEventListener('pointerup', dropAttack);
+    document.removeEventListener('pointermove', moveAttackGhost);
+    document.removeEventListener('pointerup', dropAttack);
     document.removeEventListener('pointercancel', cancelAttackDrag);
-    if (!dragState) return; if (dragState.ghost) dragState.ghost.remove();
-    while (dragState.cells && dragState.cells.length) { const x = dragState.cells.pop(); if (x.remove) x.remove(); }
-    const { gameInstance, me, obj, pat, patIdx } = dragState;
-    if (!dragState.moved || (me._usedCols && me._usedCols.has(obj.key))) { dragState = null; return; }
+    if (!dragState) return;
+    if (dragState.ghost) dragState.ghost.remove();
+    while (dragState.cells && dragState.cells.length) {
+        const x = dragState.cells.pop(); if (x.remove) x.remove();
+    }
+    /* 清旋转区高亮 */
+    const rz = document.getElementById('attack-rotate');
+    if (rz) {
+        rz.style.borderColor = '#3498db';
+        rz.style.background = 'rgba(10,15,10,0.9)';
+        rz.style.boxShadow = 'none';
+    }
+
+    const { gameInstance, me, obj, patCur, patIdx } = dragState;
+    if (!dragState.moved || (me._usedCols && me._usedCols.has(obj.key))) {
+        dragState = null; return;
+    }
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     for (const b of (gameInstance.hs && gameInstance.hs.boards) || []) {
         if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
         const rc = b.cv.getBoundingClientRect();
-        if (e.clientX < rc.left || e.clientX > rc.right || e.clientY < rc.top || e.clientY > rc.bottom) continue;
+        if (e.clientX < rc.left || e.clientX > rc.right
+            || e.clientY < rc.top || e.clientY > rc.bottom) continue;
         const cellW = rc.width / AB;
         const centerC = Math.floor((e.clientX - rc.left) / cellW);
         const centerR = Math.floor((e.clientY - rc.top) / (rc.height / AB));
-        executeAreaAttack(gameInstance, me, b.P, centerR - Math.floor(pat.h / 2), centerC - Math.floor(pat.w / 2), pat, obj);
+        executeAreaAttack(gameInstance, me, b.P,
+            centerR - Math.floor(patCur.h / 2),
+            centerC - Math.floor(patCur.w / 2),
+            patCur, obj);
         me._usedPatterns.add(obj.key + '_' + patIdx);
         if (!me._usedCols) me._usedCols = new Set();
         me._usedCols.add(obj.key);
@@ -650,85 +800,289 @@ function dropAttack(e) {
     }
     dragState = null;
 }
+/* ===== 战斗动画 ===== */
+/* 全局开关：调试或"快速模式"设 false 即跳过动画、走原逻辑 */
+M.animEnabled = true;
 
+function playShellAnim(cv, r, c, onDone) {
+    const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    const CS = (typeof CELL !== 'undefined' ? CELL : 22);
+    if (!cv || !M.animEnabled) { onDone && onDone(); return; }
+    const rect = cv.getBoundingClientRect();
+    const cellW = rect.width / AB, cellH = rect.height / AB;
+    const ex = rect.left + (c + 0.5) * cellW;
+    const ey = rect.top + (r + 0.5) * cellH;
+    
+    // 起点：从海图正上方降落
+    const sx = rect.left + rect.width / 2;
+    const sy = rect.top - CS * 2;
+
+    const ov = document.createElement('canvas');
+    ov.width = window.innerWidth;
+    ov.height = window.innerHeight;
+    ov.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none;z-index:299;';
+    ov.setAttribute('data-mod-ui', 'mod_modern');
+    document.body.appendChild(ov);
+    const ctx = ov.getContext('2d');
+
+    const t0 = performance.now();
+    const FLY = 260; // 飞行时长
+    const BOOM = 450; // 爆炸时长
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : fn => setTimeout(fn, 16);
+
+    function frame(now) {
+        const t = Math.max(0, now - t0);
+        ctx.clearRect(0, 0, ov.width, ov.height);
+        if (t < FLY) {
+            const k = Math.min(1, t / FLY);
+            const x = sx + (ex - sx) * k;
+            const y = sy + (ey - sy) * k;
+            ctx.fillStyle = '#222';
+            ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill();
+            raf(frame);
+        } else if (t < FLY + BOOM) {
+            const p = (t - FLY) / BOOM;
+            ctx.strokeStyle = 'rgba(255,120,20,' + (1 - p) + ')';
+            ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(ex, ey, 4 + p * CS * 1.3, 0, 7); ctx.stroke();
+            ctx.fillStyle = 'rgba(255,220,80,' + (0.9 * (1 - p)) + ')';
+            ctx.beginPath(); ctx.arc(ex, ey, (1 - p) * CS * 0.7, 0, 7); ctx.fill();
+            raf(frame);
+        } else {
+            ov.remove();
+            onDone && onDone();
+        }
+    }
+    raf(frame);
+}
+
+/* 雷达扫描：蓝色波从 pattern 区域中心向外扩散，扇形扫两圈；
+ * 区域整体一次性呈现，扫完后回调 */
+function playRadarAnim(cv, startR, startC, pat, onDone) {
+    const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    if (!cv || !M.animEnabled) { onDone && onDone(); return; }
+    const rect = cv.getBoundingClientRect();
+    const cellW = rect.width / AB, cellH = rect.height / AB;
+    // pattern 区域（视口坐标）
+    const px0 = rect.left + startC * cellW;
+    const py0 = rect.top + startR * cellH;
+    const pw = pat.w * cellW, ph = pat.h * cellH;
+    const cx = px0 + pw / 2, cy = py0 + ph / 2;
+    const maxRad = Math.hypot(pw, ph) / 2;
+
+    const ov = document.createElement('canvas');
+    ov.width = window.innerWidth;
+    ov.height = window.innerHeight;
+    ov.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;'
+        + 'pointer-events:none;z-index:299;';
+    ov.setAttribute('data-mod-ui', 'mod_modern');
+    document.body.appendChild(ov);
+    const ctx = ov.getContext('2d');
+
+    const t0 = performance.now();
+    const DUR = 720;
+    const raf = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame : fn => setTimeout(fn, 16);
+
+    function frame(now) {
+        const p =Math.max(0, Math.min(1, (now - t0) / DUR));
+        ctx.clearRect(0, 0, ov.width, ov.height);
+        // 区域半透明蓝填充
+        ctx.fillStyle = 'rgba(60,140,255,' + (0.22 * (1 - p)) + ')';
+        ctx.fillRect(px0, py0, pw, ph);
+        // 主波（外圈扩散）
+        const r1 = maxRad * p;
+        ctx.strokeStyle = 'rgba(100,190,255,' + (1 - p * 0.6) + ')';
+        ctx.lineWidth = 3;
+        if (r1 > 0) {
+            ctx.beginPath();
+            ctx.arc(cx, cy, r1, 0, 7);
+            ctx.stroke();
+        }
+        // 副波（延迟 0.25 扩散）
+        if (p > 0.25) {
+            const pp = (p - 0.25) / 0.75;
+            ctx.strokeStyle = 'rgba(140,210,255,' + ((1 - pp) * 0.7) + ')';
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(cx, cy, maxRad * pp, 0, 7); ctx.stroke();
+        }
+        // 扫描扇形（旋转两圈）
+        const ang = p * Math.PI * 4;
+        const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxRad);
+        grd.addColorStop(0, 'rgba(100,200,255,' + (0.5 * (1 - p)) + ')');
+        grd.addColorStop(1, 'rgba(100,200,255,0)');
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, maxRad, ang - 0.5, ang);
+        ctx.closePath();
+        ctx.fillStyle = grd;
+        ctx.fill();
+        ctx.restore();
+        if (p < 1) raf(frame);
+        else { ov.remove(); onDone && onDone(); }
+    }
+    raf(frame);
+}
 function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     if (obj && me._usedCols && me._usedCols.has(obj.key)) return;
-    const attackerPierce = (obj && obj.stats && obj.stats.pierce) ? obj.stats.pierce : 0;
-    gameInstance.busy = true; let delay = 0, hitCount = 0, reconFound = false; const targets = [];
-    for (let r = 0; r < pat.h; r++) for (let c = 0; c < pat.w; c++) { const nr = startR + r, nc = startC + c; if (nr >= 0 && nr < AB && nc >= 0 && nc < AB) targets.push([nr, nc]); }
+    const attackerPierce = (obj && obj.stats && obj.stats.pierce)
+        ? obj.stats.pierce : 0;
+    gameInstance.busy = true;
 
-    targets.forEach(([nr, nc]) => {
-        setTimeout(() => {
-            const cellKey = nr + ',' + nc; const covers = P.objs.filter(o => o.placed && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
-            if (pat.type === 'recon') {
-                if (covers.length > 0) {
-                    let shown = false;
-                    covers.forEach(o => {
-                        let baseStealth = 0;
-                        if (o.stats && o.stats.stealth !== undefined) baseStealth = o.stats.stealth;
-                        else if (o.traitsStr && o.traitsStr.includes('隐身')) baseStealth = 4;
-                        if (o._stealthLeft === undefined) o._stealthLeft = baseStealth;
-                        if (o._stealthLeft > 0) o._stealthLeft--;
-                        else shown = true;
-                    });
-                    if (shown) { P.moves[cellKey] = 'recon'; reconFound = true; }
-                }
-            } else {
-                if (covers.length > 0) {
-                    let isArmorBlocked = false;
-                    covers.forEach(o => {
-                        let baseArmor = 0;
-                        if (o.stats && o.stats.armor !== undefined) baseArmor = o.stats.armor;
-                        else if (o.traitsStr && o.traitsStr.includes('重甲')) baseArmor = 3;
-                        if (o._armorLeft === undefined) o._armorLeft = baseArmor;
-                        const effectiveArmor = Math.max(0, o._armorLeft - attackerPierce);
-                        if (effectiveArmor > 0) { isArmorBlocked = true; o._armorLeft--; }
-                        else { o._armorLeft = 0; }
-                    });
-                    if (isArmorBlocked) { P.moves[cellKey] = 'armor'; }
-                    else {
-                        P.moves[cellKey] = 'hit';
-                        covers.forEach(o => o.hits.add(nr + ',' + nc));
-                        hitCount++;
+    const targets = [];
+    for (let r = 0; r < pat.h; r++)
+        for (let c = 0; c < pat.w; c++) {
+            const nr = startR + r, nc = startC + c;
+            if (nr >= 0 && nr < AB && nc >= 0 && nc < AB)
+                targets.push([nr, nc]);
+        }
+
+    // 目标板 canvas（动画宿主）
+    const hb = gameInstance.hs && gameInstance.hs.boards
+        && gameInstance.hs.boards.find(q => q.P === P);
+    const hcv = hb && hb.cv;
+
+    /* ===== 通用收尾：出局判定 / 殉爆 / 击沉记录 / 换人 ===== */
+    let reconFound = false;
+    const finish = () => {
+        if (P.objs.every(o => !o.placed || o.sunk())) {
+            P.alive = false;
+            gameInstance.setStatus(me.name + ' 摧毁了 ' + P.name + '！');
+            
+            // 👇 生成“菜”字覆盖层
+            const hb = gameInstance.hs && gameInstance.hs.boards.find(q => q.P === P);
+            if (hb && hb.box) {
+                if (!hb.box.querySelector('.mw-cai')) {
+                    if (getComputedStyle(hb.box).position === 'static') {
+                        hb.box.style.position = 'relative';
                     }
-                } else { P.moves[cellKey] = 'miss'; }
+                    const cai = document.createElement('div');
+                    cai.className = 'mw-cai';
+                    cai.textContent = '菜';
+                    cai.style.cssText = 'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-15deg);font-size:140px;font-weight:900;color:rgba(255,30,30,0.85);text-shadow:0 0 20px #000, 6px 6px 0 #000;z-index:9999;pointer-events:none;font-family:"Microsoft YaHei","PingFang SC",sans-serif;';
+                    hb.box.appendChild(cai);
+                }
             }
-            gameInstance._hsDrawAll();
-        }, delay);
-        delay += 80;
-    });
-
-    setTimeout(() => {
-        if (P.objs.every(o => !o.placed || o.sunk())) { P.alive = false; gameInstance.setStatus(me.name + ' 摧毁了 ' + P.name + '！'); }
-        else { gameInstance.setStatus(pat.type === 'recon' ? (reconFound ? '发现目标' : '未发现') : (hitCount > 0 ? '命中！' : '未命中')); }
-
-        /* 殉爆: 带parentId 召唤物随宿主阵亡(通用于任意阵营的部署单位) */
+            // 👆
+        } else if (pat.type === 'recon') {
+            gameInstance.setStatus(reconFound ? '发现目标' : '未发现');
+        } else {
+            gameInstance.setStatus(hitCount > 0 ? '命中！' : '未命中');
+        }
+        // 殉爆：召唤物随宿主阵亡（按 parentId）
         P.objs.forEach(o => {
             if (!o.parentId || !o.placed || o.sunk()) return;
             const host = P.objs.find(x => x.key === o.parentId);
             if (host && host.placed && host.sunk()) {
                 o.cells().forEach(([rr, cc]) => o.hits.add(rr + ',' + cc));
-                gameInstance.setStatus((host.name) + '被击毁，' + o.name + '随之阵亡！');
-                gameInstance._sunkPush(P.uid, [{ key: o.key, rot: o.rot || 0, mirror: o.mirror || 0, r: o.r, c: o.c }]);
+                gameInstance.setStatus(host.name + '被击毁，'
+                    + o.name + '随之阵亡！');
+                gameInstance._sunkPush(P.uid, [{ key: o.key,
+                    rot: o.rot || 0, mirror: o.mirror || 0,
+                    r: o.r, c: o.c }]);
             }
         });
-
         for (const o of P.objs)
             if (o.placed && o.sunk())
-                gameInstance._sunkPush(P.uid, [{ key: o.key, rot: o.rot || 0, mirror: o.mirror || 0, r: o.r, c: o.c }]);
+                gameInstance._sunkPush(P.uid, [{ key: o.key,
+                    rot: o.rot || 0, mirror: o.mirror || 0,
+                    r: o.r, c: o.c }]);
         gameInstance.busy = false;
-        const usableCols = me.objs.filter(o => o.placed && !o.sunk() && o.patterns && o.patterns.length);
-        const allUsed = usableCols.every(o => me._usedCols && me._usedCols.has(o.key));
+        const usableCols = me.objs.filter(o => o.placed && !o.sunk()
+            && o.patterns && o.patterns.length);
+        const allUsed = usableCols.every(o => me._usedCols
+            && me._usedCols.has(o.key));
         const keepTurn = !allUsed;
         if (!keepTurn || !P.alive) {
-            const next = gameInstance.hs.order[(gameInstance.hs.order.indexOf(me) + 1) % gameInstance.hs.order.length];
+            const next = gameInstance.hs.order[(gameInstance.hs.order
+                .indexOf(me) + 1) % gameInstance.hs.order.length];
             if (next) next._usedPatterns = new Set();
         }
-        gameInstance._hsAfterShot(me, keepTurn && P.alive); gameInstance._hsDrawAll();
-    }, delay + 100);
-}
+        gameInstance._hsAfterShot(me, keepTurn && P.alive);
+        gameInstance._hsDrawAll();
+    };
 
+    /* ===== 侦查：整体雷达扫描 ===== */
+    if (pat.type === 'recon') {
+        // 1. 先算每格结果（破隐逻辑在这里扣 stealth）
+        const results = targets.map(([nr, nc]) => {
+            const covers = P.objs.filter(o => o.placed
+                && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
+            if (covers.length === 0) return { nr, nc, marks: null };
+            let shown = false;
+            covers.forEach(o => {
+                let baseStealth = 0;
+                if (o.stats && o.stats.stealth !== undefined)
+                    baseStealth = o.stats.stealth;
+                else if (o.traitsStr && o.traitsStr.includes('隐身'))
+                    baseStealth = 4;
+                if (o._stealthLeft === undefined)
+                    o._stealthLeft = baseStealth;
+                if (o._stealthLeft > 0) o._stealthLeft--;
+                else shown = true;
+            });
+            if (shown) { reconFound = true; return { nr, nc, marks: 'recon' }; }
+            return { nr, nc, marks: null };
+        });
+        // 2. 播雷达，扫完统一写入标记
+        const apply = () => {
+            results.forEach(r => {
+                if (r.marks) P.moves[r.nr + ',' + r.nc] = r.marks;
+            });
+            gameInstance._hsDrawAll();
+            finish();
+        };
+        if (hcv) playRadarAnim(hcv, startR, startC, pat, apply);
+        else apply();
+        return;
+    }
+
+    /* ===== 攻击：逐格炮弹空袭 ===== */
+    let hitCount = 0;
+    const jobs = targets.map(([nr, nc], i) => new Promise(resolve => {
+        // 逐格 80ms 触发，形成"连发"节奏
+        setTimeout(() => {
+            const cellKey = nr + ',' + nc;
+            const covers = P.objs.filter(o => o.placed
+                && o.cells().some(([rr, cc]) => rr === nr && cc === nc));
+            let mark = 'miss';
+            if (covers.length > 0) {
+                let isArmorBlocked = false;
+                covers.forEach(o => {
+                    let baseArmor = 0;
+                    if (o.stats && o.stats.armor !== undefined)
+                        baseArmor = o.stats.armor;
+                    else if (o.traitsStr && o.traitsStr.includes('重甲'))
+                        baseArmor = 3;
+                    if (o._armorLeft === undefined) o._armorLeft = baseArmor;
+                    const effectiveArmor = Math.max(0,
+                        o._armorLeft - attackerPierce);
+                    if (effectiveArmor > 0) { isArmorBlocked = true; o._armorLeft--; }
+                    else { o._armorLeft = 0; }
+                });
+                if (isArmorBlocked) mark = 'armor';
+                else {
+                    mark = 'hit';
+                    covers.forEach(o => o.hits.add(nr + ',' + nc));
+                    hitCount++;
+                }
+            }
+            // 炮弹落定爆炸后才写标记（命中标记延后到特效打中）
+            const apply = () => {
+                P.moves[cellKey] = mark;
+                gameInstance._hsDrawAll();
+                resolve();
+            };
+            if (hcv) playShellAnim(hcv, nr, nc, apply);
+            else apply();
+        }, i * 80);
+    }));
+
+    // 全部动画完成后做最终结算
+    Promise.all(jobs).then(finish);
+}
 /* ---- 流程钩子(mod.js 的 patches 全部委托到这里; prev 由 mod.js 传入) ---- */
 
 /* 阵营图片预加载: 全部单位(可见+隐藏召唤)+阵营图标, 装载时即请求,
@@ -781,6 +1135,7 @@ M.buildDockFor = function (game) {
             _off: (u && Array.isArray(u.offset)) ? u.offset : [0, 0],
             dock_img: u && u.dock_img, dock_rate: u && u.dock_rate,
             dock_offset: (u && Array.isArray(u.dock_offset)) ? u.dock_offset : [0, 0],
+            killed_img: u.killed_img,
             _fitImg: true,
             img: (u && u.img) ? M.imgBase() + u.img
                 : M.unitImg({ id: o.key }) });
@@ -808,6 +1163,7 @@ M.ensureSuperset = function (game) {
                 _off: Array.isArray(u.offset) ? u.offset : [0, 0],
                 dock_img: u.dock_img, dock_rate: u.dock_rate,
                 dock_offset: Array.isArray(u.dock_offset) ? u.dock_offset : [0, 0],
+                killed_img: u.killed_img,
                 _fitImg: true, img: M.unitImg(u) });
 };
 
@@ -856,8 +1212,8 @@ M.hooks = {
         const r = prev.apply(this,
             Array.prototype.slice.call(arguments, 1));   /* reason... */
         try {
-            const dock = document.getElementById('attack-dock');
-            if (dock) dock.remove();
+            const hud = document.getElementById('attack-hud');
+            if (hud) hud.remove();
             /* 清理开战时的底部滚动余量 */
             document.body.style.paddingBottom = '';
             const wrap = document.getElementById('hsWrap');
@@ -926,6 +1282,7 @@ M.hooks = {
                         dock_img: u2 && u2.dock_img,
                         dock_rate: u2 && u2.dock_rate,
                         dock_offset: (u2 && Array.isArray(u2.dock_offset)) ? u2.dock_offset : [0, 0],
+                        killed_img: (u2 && u2.killed_img) || o.killed_img,
                         _fitImg: true,
                         img: o._img || M.unitImg({ id: o.key })
                     });
