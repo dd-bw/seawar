@@ -441,6 +441,31 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                 squadObj.parentId = o.key;
                 P.objs.push(squadObj);
             }
+            // 👇 高可拓展性：基于数据配置的概率召唤引擎 (如 NASA 抽外星人)
+            for (const o of P.objs) {
+                const data = M.unitByKey(o.key);
+                if (!data || !data.summon || !data.summon.target) continue;
+                
+                const chance = data.summon.chance !== undefined ? data.summon.chance : 1.0;
+                if (Math.random() < chance) {  // 抽卡判定
+                    const sum = M.unitByKey(data.summon.target);
+                    if (sum && !P.objs.some(x => x.key === sum.id)) {
+                        const AObjectClass = P.objs[0].constructor;
+                        const summonObj = new AObjectClass({
+                            key: sum.id, name: sum.name, cells: sum.shape,
+                            _adj: [0, 0], img: sum.img ? M.imgBase() + sum.img : M.unitImg(sum),
+                            _gw: sum.grid_width || 45, _off: sum.offset || [0, 0], _fitImg: true
+                        });
+                        summonObj.traitsStr = sum.traits;
+                        summonObj.patterns = sum.patterns;
+                        summonObj.stats = sum.stats;
+                        summonObj.parentId = o.key;
+                        P.objs.push(summonObj);
+                        gameInstance.setStatus('触发隐藏彩蛋：额外获得 ' + sum.name + '！');
+                    }
+                }
+            }
+            // 👆
 
             gameInstance.myObjs = P.objs;
 
@@ -541,6 +566,14 @@ function createModernLobby() {
 }
 
 /* ---- 攻击坞 / 拖拽 / 区域攻击(甲弹对抗+侦查+殉爆) ---- */
+function getPatternCells(pat) {
+    if (pat.shape && Array.isArray(pat.shape)) return pat.shape;
+    const cells = [];
+    for (let r = 0; r < pat.h; r++)
+        for (let c = 0; c < pat.w; c++)
+            cells.push([r, c]);
+    return cells;
+}
 let dragState = null;
 function updateAttackDock(gameInstance) {
     let wrapper = document.getElementById('attack-hud');
@@ -632,16 +665,24 @@ function updateAttackDock(gameInstance) {
 function buildAttackGhostEl(pat) {
     const ghost = document.createElement('div');
     ghost.setAttribute('data-mod-ui', 'mod_modern');
+    const cells = getPatternCells(pat);
+    let maxR = 0, maxC = 0;
+    cells.forEach(([r, c]) => { maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); });
+    
     ghost.style.cssText = 'position:fixed;pointer-events:none;z-index:9999;'
-        + 'display:grid;grid-template-columns:repeat(' + pat.w + ','
-        + g.CELL + 'px);grid-template-rows:repeat(' + pat.h + ','
+        + 'display:grid;grid-template-columns:repeat(' + (maxC + 1) + ','
+        + g.CELL + 'px);grid-template-rows:repeat(' + (maxR + 1) + ','
         + g.CELL + 'px);gap:1px;opacity:0.7;';
-    for (let r = 0; r < pat.h; r++)
-        for (let c = 0; c < pat.w; c++)
-            ghost.innerHTML += '<div style="background:'
-                + (pat.type === 'attack'
-                    ? 'rgba(255,50,50,0.5)' : 'rgba(50,150,255,0.5)')
-                + ';border:1px solid #fff;"></div>';
+    
+    const cellSet = new Set(cells.map(([r, c]) => r + ',' + c));
+    for (let r = 0; r <= maxR; r++) {
+        for (let c = 0; c <= maxC; c++) {
+            const bg = cellSet.has(r + ',' + c) 
+                ? (pat.type === 'attack' ? 'rgba(255,50,50,0.5)' : 'rgba(50,150,255,0.5)')
+                : 'transparent';
+            ghost.innerHTML += '<div style="background:' + bg + ';border:' + (bg === 'transparent' ? 'none' : '1px solid #fff') + ';"></div>';
+        }
+    }
     return ghost;
 }
 
@@ -728,32 +769,38 @@ function renderAttackCells(e) {
     ds.cells = ds.cells || [];
     while (ds.cells.length) { const x = ds.cells.pop(); if (x.remove) x.remove(); }
     const g2 = ds.gameInstance, me = ds.me;
-    const pat = ds.patCur;                     /* ← 改这里 */
+    const pat = ds.patCur;
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    const pCells = getPatternCells(pat);
+    
     for (const b of (g2.hs && g2.hs.boards) || []) {
         if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
         const rc = b.cv.getBoundingClientRect();
-        if (e.clientX < rc.left || e.clientX > rc.right
-            || e.clientY < rc.top || e.clientY > rc.bottom) continue;
+        if (e.clientX < rc.left || e.clientX > rc.right || e.clientY < rc.top || e.clientY > rc.bottom) continue;
         const cellW = rc.width / AB, cellH = rc.height / AB;
         const centerC = Math.floor((e.clientX - rc.left) / cellW);
         const centerR = Math.floor((e.clientY - rc.top) / cellH);
         const sx = window.scrollX || 0, sy = window.scrollY || 0;
-        for (let r = 0; r < pat.h; r++)         /* ← 改这里 */
-            for (let c = 0; c < pat.w; c++) {   /* ← 改这里 */
-                const nr = centerR - Math.floor(pat.h / 2) + r;
-                const nc = centerC - Math.floor(pat.w / 2) + c;
-                if (nr < 0 || nr >= AB || nc < 0 || nc >= AB) continue;
-                const d = document.createElement('div');
-                d.style.cssText = 'position:absolute;pointer-events:none;'
-                    + 'z-index:424;background:rgba(255,255,255,.45);'
-                    + 'border:1px solid rgba(255,255,255,.7);left:'
-                    + Math.round(rc.left + nc * cellW + sx) + 'px;top:'
-                    + Math.round(rc.top + nr * cellH + sy) + 'px;width:'
-                    + Math.round(cellW) + 'px;height:' + Math.round(cellH) + 'px;';
-                document.body.appendChild(d);
-                ds.cells.push(d);
-            }
+        
+        let minR = Math.min(...pCells.map(p => p[0])), maxR = Math.max(...pCells.map(p => p[0]));
+        let minC = Math.min(...pCells.map(p => p[1])), maxC = Math.max(...pCells.map(p => p[1]));
+        const offR = Math.floor((maxR - minR + 1) / 2);
+        const offC = Math.floor((maxC - minC + 1) / 2);
+
+        for (const [pr, pc] of pCells) {
+            const nr = centerR - offR + pr;
+            const nc = centerC - offC + pc;
+            if (nr < 0 || nr >= AB || nc < 0 || nc >= AB) continue;
+            const d = document.createElement('div');
+            d.style.cssText = 'position:absolute;pointer-events:none;'
+                + 'z-index:424;background:rgba(255,255,255,.45);'
+                + 'border:1px solid rgba(255,255,255,.7);left:'
+                + Math.round(rc.left + nc * cellW + sx) + 'px;top:'
+                + Math.round(rc.top + nr * cellH + sy) + 'px;width:'
+                + Math.round(cellW) + 'px;height:' + Math.round(cellH) + 'px;';
+            document.body.appendChild(d);
+            ds.cells.push(d);
+        }
         break;
     }
 }
@@ -788,10 +835,7 @@ function dropAttack(e) {
         const cellW = rc.width / AB;
         const centerC = Math.floor((e.clientX - rc.left) / cellW);
         const centerR = Math.floor((e.clientY - rc.top) / (rc.height / AB));
-        executeAreaAttack(gameInstance, me, b.P,
-            centerR - Math.floor(patCur.h / 2),
-            centerC - Math.floor(patCur.w / 2),
-            patCur, obj);
+        executeAreaAttack(gameInstance, me, b.P, centerR, centerC, patCur, obj);
         me._usedPatterns.add(obj.key + '_' + patIdx);
         if (!me._usedCols) me._usedCols = new Set();
         me._usedCols.add(obj.key);
@@ -932,12 +976,18 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
     gameInstance.busy = true;
 
     const targets = [];
-    for (let r = 0; r < pat.h; r++)
-        for (let c = 0; c < pat.w; c++) {
-            const nr = startR + r, nc = startC + c;
-            if (nr >= 0 && nr < AB && nc >= 0 && nc < AB)
-                targets.push([nr, nc]);
-        }
+    const pCells = getPatternCells(pat);
+    let minR = Math.min(...pCells.map(p => p[0])), maxR = Math.max(...pCells.map(p => p[0]));
+    let minC = Math.min(...pCells.map(p => p[1])), maxC = Math.max(...pCells.map(p => p[1]));
+    const offR = Math.floor((maxR - minR + 1) / 2);
+    const offC = Math.floor((maxC - minC + 1) / 2);
+
+    for (const [pr, pc] of pCells) {
+        const nr = startR + pr - offR;
+        const nc = startC + pc - offC;
+        if (nr >= 0 && nr < AB && nc >= 0 && nc < AB)
+            targets.push([nr, nc]);
+    }
 
     // 目标板 canvas（动画宿主）
     const hb = gameInstance.hs && gameInstance.hs.boards
