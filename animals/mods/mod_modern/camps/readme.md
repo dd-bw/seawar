@@ -68,6 +68,7 @@ mod.js 的装载链保证顺序，不会丢失）：
 | `units[].dock_rate` | 物体坞图片缩放倍率（直接按倍率缩放，`0.5`=一半、`2`=一倍，默认 `1`）。无 dock_img 时作用于密度缩放后的主图，有 dock_img 时作用于其自然尺寸 |
 | `units[].dock_offset` | 物体坞图片偏移 `[x,y]`（单位：px，相对图标中心，默认 `[0,0]`） |
 | `units[].killed_img` | **击沉显示图**（img/ 下文件名，缺省用主图）。被打出来（击沉）的海图上显示此图；没被打出来（含打出来一半）的显示原图。与主图同密度（`grid_width`）缩放 |
+| `units[].summon` | **概率召唤**：`{ target, chance }`。确认部署时按 `chance` 概率（0~1，缺省 1）召唤 `target` 单位（hidden 隐藏单位）。`target` 写文件内 id（如 `'A_alien'`）或全局组合 id 均可 |
 | `units[].traits` | 特性文案；含「部署：XXX」时确认部署自动追加名为 XXX 的隐藏单位（通用于任意阵营） |
 | `units[].stats` | `{ armor 重甲, pierce 破甲, stealth 隐身 }`，区域攻击结算用 |
 | `units[].patterns[]` | 攻击/侦查图案 `{ name, type:'attack'\|'recon', w, h }` |

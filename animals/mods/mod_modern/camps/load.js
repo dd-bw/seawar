@@ -96,6 +96,13 @@ M.unitByKey = function (key) {
             for (const acc of (u.accessory || []))
                 if (acc.id === key) return acc;
         }
+    /* 兼容: summon.target 等数据字段可直接写文件内 id(如 A_alien) */
+    for (const id in M._camps)
+        for (const u of (M._camps[id].units || [])) {
+            if (u._fileId === key) return u;
+            for (const acc of (u.accessory || []))
+                if (acc._fileId === key) return acc;
+        }
     return null;
 };
 
@@ -787,10 +794,12 @@ function renderAttackCells(e) {
         const offR = Math.floor((maxR - minR + 1) / 2);
         const offC = Math.floor((maxC - minC + 1) / 2);
 
+        const hitCells = [];
         for (const [pr, pc] of pCells) {
             const nr = centerR - offR + pr;
             const nc = centerC - offC + pc;
             if (nr < 0 || nr >= AB || nc < 0 || nc >= AB) continue;
+            hitCells.push([nr, nc]);
             const d = document.createElement('div');
             d.style.cssText = 'position:absolute;pointer-events:none;'
                 + 'z-index:424;background:rgba(255,255,255,.45);'
@@ -801,6 +810,10 @@ function renderAttackCells(e) {
             document.body.appendChild(d);
             ds.cells.push(d);
         }
+        /* 记录预览的绝对目标格与中心格: 松手时直接使用,
+         * 保证打击与动画(炮弹/雷达)都与白框完全同步 */
+        ds.lastTargets = { P: b.P, cells: hitCells,
+                           centerR, centerC };
         break;
     }
 }
@@ -827,6 +840,20 @@ function dropAttack(e) {
         dragState = null; return;
     }
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
+    /* 预览同步: 直接使用最后一次预览的绝对目标格(所见即所得),
+     * 鼠标已移出海图/无预览时才回退到按松手坐标计算 */
+    const lt = dragState.lastTargets;
+    if (lt && lt.cells && lt.cells.length) {
+        /* startR/startC 传预览中心格: 雷达等以起点格为中心的动画也同步 */
+        executeAreaAttack(gameInstance, me, lt.P, lt.centerR, lt.centerC,
+            patCur, obj, lt.cells);
+        me._usedPatterns.add(obj.key + '_' + patIdx);
+        if (!me._usedCols) me._usedCols = new Set();
+        me._usedCols.add(obj.key);
+        updateAttackDock(gameInstance);
+        dragState = null;
+        return;
+    }
     for (const b of (gameInstance.hs && gameInstance.hs.boards) || []) {
         if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
         const rc = b.cv.getBoundingClientRect();
@@ -968,7 +995,7 @@ function playRadarAnim(cv, startR, startC, pat, onDone) {
     }
     raf(frame);
 }
-function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
+function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj, cellsOverride) {
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     if (obj && me._usedCols && me._usedCols.has(obj.key)) return;
     const attackerPierce = (obj && obj.stats && obj.stats.pierce)
@@ -976,6 +1003,10 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
     gameInstance.busy = true;
 
     const targets = [];
+    if (cellsOverride && cellsOverride.length) {
+        /* 预览同步: 松手直接使用预览白框的绝对目标格(所见即所得) */
+        for (const c of cellsOverride) targets.push(c);
+    } else {
     const pCells = getPatternCells(pat);
     let minR = Math.min(...pCells.map(p => p[0])), maxR = Math.max(...pCells.map(p => p[0]));
     let minC = Math.min(...pCells.map(p => p[1])), maxC = Math.max(...pCells.map(p => p[1]));
@@ -987,6 +1018,7 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj) {
         const nc = startC + pc - offC;
         if (nr >= 0 && nr < AB && nc >= 0 && nc < AB)
             targets.push([nr, nc]);
+    }
     }
 
     // 目标板 canvas（动画宿主）

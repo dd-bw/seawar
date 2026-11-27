@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-149';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-151';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -1231,6 +1231,12 @@ class Game {
       g.fillStyle = '#b07a3f';
       for (const [dr, dc] of cells)
         g.fillRect(ox + dc * CELL, oy + dr * CELL, CELL - 2, CELL - 2);
+      /* 无图单位: 名字首字示意 */
+      g.fillStyle = '#fff';
+      g.font = 'bold ' + Math.round(CELL * 0.6) + 'px sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText((def.name || def.key || '?').charAt(0), S / 2, S / 2);
+      g.textAlign = 'start'; g.textBaseline = 'alphabetic';
     }
     document.body.appendChild(div);
     this._ghostEl = div;
@@ -1985,11 +1991,19 @@ class Game {
       const def = OBJECTS.find(d => d.key === key);
       drawOriented(ctx, def, rot, mirror, im, CELL, c0, r0);
     } else {
+      /* 无图单位的临时示意图: 色块 + 名字首字(白字居中) */
       ctx.fillStyle = key === 'fly' ? '#2b2b2b'
         : key === 'train' ? '#5a8f3c' : '#b07a3f';
       for (const [dr, dc] of cells)
         ctx.fillRect((c0 + dc) * CELL + 2, (r0 + dr) * CELL + 2,
                      CELL - 4, CELL - 4);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold ' + Math.round(CELL * 0.6) + 'px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const nm = (def && def.name) || key;
+      ctx.fillText(nm.charAt(0), (c0 + cells[0][1]) * CELL + CELL / 2,
+        (r0 + cells[0][0]) * CELL + CELL / 2);
+      ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
     }
     if (alpha != null) ctx.globalAlpha = 1;
   }
@@ -2325,9 +2339,16 @@ class Game {
         ctx.drawImage(dim, -w / 2, -h / 2, w, h);
         ctx.restore();
       } else {
+        /* 无图单位的临时示意图: 色块 + 名字首字 */
         ctx.fillStyle = '#b07a3f';
         for (const [r, c] of d.cells)
           ctx.fillRect(4 + c * s, 4 + r * s, s - 3, s - 3);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold ' + Math.round(s * 0.8) + 'px sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText((d.name || d.key || '?').charAt(0),
+          cv.width / 2, cv.height / 2);
+        ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
       }
       ctx.globalAlpha = 1;
     });

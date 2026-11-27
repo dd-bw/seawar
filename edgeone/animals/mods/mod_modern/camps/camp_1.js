@@ -40,9 +40,6 @@ window.ModModern.registerCamp('A', {
           patterns: [ { name: '1x5伤害', type: 'attack', w: 5, h: 1 },
                       { name: '2x3伤害', type: 'attack', w: 3, h: 2 } ],
           desc: '一辆步兵战车。在拥有机关炮与反坦克导弹火力同时，还能运载步兵班组。', img: 'bradley.png',grid_width:150,
-          /* accessory 附属物: 与外层物体完全相同的定义格式
-           * (id/place/name/shape/img...), 展开进物体坞/图片链;
-           * hidden: true = 不入军火库, 由本单位的"部署：XXX"特性召唤 */
           accessory: [
             { id: 'A_squad', place: 'land', name: '突击小队', shape: [[0,0],[0,1],[0,2]],
               traits: '轻步兵', stats: { armor: 0, pierce: 0, stealth: 0 },
@@ -57,6 +54,31 @@ window.ModModern.registerCamp('A', {
           traits: '破甲II', stats: { armor: 0, pierce: 2, stealth: 0 },
           patterns: [ { name: '1x6伤害', type: 'attack', w: 6, h: 1 },
                       { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ],
-          desc: '搭载转管机炮与空对地飞弹的飞行坦克杀手。', img: 'a10.png' ,grid_width:150}
+          desc: '搭载转管机炮与空对地飞弹的飞行坦克杀手。', img: 'a10.png' ,grid_width:150},
+        { id: 'A_virginia', place: 'sea', name: '弗吉尼亚级潜艇', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]],
+          traits: '隐身VII', stats: { armor: 0, pierce: 0, stealth: 7 },
+          patterns: [ { name: '交叉鱼雷阵', type: 'attack', w: 3, h: 5, shape: [
+            [0,1],
+            [1,0],[1,1],[1,2],
+            [2,1],
+            [3,0],[3,1],[3,2],
+            [4,1]
+          ] } ],
+          desc: '游弋在深海的幽灵，拥有极高的隐匿性。发射的集束鱼雷轨迹呈奇特的交叉状。', img: 'virginia.png', grid_width: 150 },
+        { id: 'A_nasa', place: 'land', name: 'NASA总部', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],
+          traits: '部署：20%概率召唤外星人', 
+          summon: { target: 'A_alien', chance: 0.2 },
+          stats: { armor: 0, pierce: 0, stealth: 0 },
+          patterns: [],
+          desc: '表面上毫无防备的航天机构。有传言说，他们秘密联系了外星势力…', img: 'nasa_hq.png', grid_width: 150 },
+        { id: 'A_alien', place: 'both', name: '骑着好奇号的外星人', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],
+          traits: '重甲IV', stats: { armor: 4, pierce: 0, stealth: 0 },
+          patterns: [ { name: '死光射线', type: 'attack', w: 6, h: 6, shape: [
+            [0,0], [2,0], [4,0],
+            [0,2],[1,2],[2,2],[3,2],[4,2],[5,2],
+            [0,3],[1,3],[2,3],[3,3],[4,3],[5,3],
+            [0,5], [2,5], [4,5]
+          ] }, { name: '广域深空扫描', type: 'recon', w: 5, h: 4 } ],
+          desc: '搭载着未知外星生命体。它的武器系统与常规物理规则截然不同。', hidden: true, img: 'alien_curiosity.png', grid_width: 150 }
     ]
 });
