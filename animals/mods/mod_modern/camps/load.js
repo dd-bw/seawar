@@ -151,6 +151,7 @@ M.finalize = function () {
                     _gw: u.grid_width || 45, _off: Array.isArray(u.offset) ? u.offset : [0, 0],
                     dock_img: u.dock_img, dock_rate: u.dock_rate,
                     dock_offset: Array.isArray(u.dock_offset) ? u.dock_offset : [0, 0],
+                    killed_img: u.killed_img,
                     _fitImg: true });
                 rules.layers[u.id] = { layers: ['lower'],
                     pick: [{ if: { always: true }, layer: 'lower' }],
@@ -189,7 +190,9 @@ M.finalize = function () {
                         cells: o.shape, _adj: o.adj, img: o.img,
                         _gw: o._gw, _off: Array.isArray(o._off) ? o._off : [0, 0], _fitImg: o._fitImg,
                         dock_img: o.dock_img, dock_rate: o.dock_rate,
-                        dock_offset: Array.isArray(o.dock_offset) ? o.dock_offset : [0, 0] });
+                        dock_offset: Array.isArray(o.dock_offset) ? o.dock_offset : [0, 0],
+                        killed_img: o.killed_img,
+                        killed_img: o.killed_img });
             }
         } catch (e) {}
     }
@@ -459,6 +462,7 @@ function showArmory(ov, campId, gameInstance, onComplete) {
                         dock_rate: o.dock_rate || (u && u.dock_rate),
                         dock_offset: Array.isArray(o.dock_offset) ? o.dock_offset
                           : (Array.isArray(u && u.dock_offset) ? u.dock_offset : [0, 0]),
+                        killed_img: o.killed_img || (u && u.killed_img),
                         img: o._img
                             || ((u && u.img) ? M.imgBase() + u.img
                                 : M.unitImg({ id: o.key })) });
@@ -1131,6 +1135,7 @@ M.buildDockFor = function (game) {
             _off: (u && Array.isArray(u.offset)) ? u.offset : [0, 0],
             dock_img: u && u.dock_img, dock_rate: u && u.dock_rate,
             dock_offset: (u && Array.isArray(u.dock_offset)) ? u.dock_offset : [0, 0],
+            killed_img: u.killed_img,
             _fitImg: true,
             img: (u && u.img) ? M.imgBase() + u.img
                 : M.unitImg({ id: o.key }) });
@@ -1158,6 +1163,7 @@ M.ensureSuperset = function (game) {
                 _off: Array.isArray(u.offset) ? u.offset : [0, 0],
                 dock_img: u.dock_img, dock_rate: u.dock_rate,
                 dock_offset: Array.isArray(u.dock_offset) ? u.dock_offset : [0, 0],
+                killed_img: u.killed_img,
                 _fitImg: true, img: M.unitImg(u) });
 };
 
@@ -1276,6 +1282,7 @@ M.hooks = {
                         dock_img: u2 && u2.dock_img,
                         dock_rate: u2 && u2.dock_rate,
                         dock_offset: (u2 && Array.isArray(u2.dock_offset)) ? u2.dock_offset : [0, 0],
+                        killed_img: (u2 && u2.killed_img) || o.killed_img,
                         _fitImg: true,
                         img: o._img || M.unitImg({ id: o.key })
                     });
