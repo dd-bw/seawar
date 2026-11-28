@@ -697,10 +697,26 @@ function buildAttackGhostEl(pat) {
 function rotateDragPattern() {
     if (!dragState) return;
     const cur = dragState.patCur;
+    
+    let newShape = null;
+    // 如果有自定义形状，进行二维坐标顺时针旋转 90 度
+    if (cur.shape && Array.isArray(cur.shape)) {
+        let maxR = 0;
+        cur.shape.forEach(([r, c]) => maxR = Math.max(maxR, r));
+        const oldH = maxR + 1; // 获取原形状的实际高度
+        
+        // 核心旋转公式：(r, c) -> (c, 高度-1-r)
+        newShape = cur.shape.map(([r, c]) => [c, oldH - 1 - r]);
+        newShape.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    }
+
+    // 交换宽高，并更新形状
     dragState.patCur = {
         name: cur.name, type: cur.type,
         w: cur.h, h: cur.w,
+        shape: newShape || cur.shape
     };
+    
     if (dragState.ghost) dragState.ghost.remove();
     dragState.ghost = buildAttackGhostEl(dragState.patCur);
     document.body.appendChild(dragState.ghost);
@@ -713,7 +729,7 @@ function startAttackDrag(e, gameInstance, me, obj, pat, patIdx) {
     dragState = {
         gameInstance, me, obj,
         patOrig: pat, patCur: { name: pat.name, type: pat.type,
-            w: pat.w, h: pat.h },
+            w: pat.w, h: pat.h, shape: pat.shape }, // 👈 加上 shape: pat.shape
         patIdx, ghost: null, moved: false, rotFired: false,
         x0: e.clientX, y0: e.clientY,
     };
