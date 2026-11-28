@@ -64,13 +64,13 @@ window.ModModern.registerCamp('A', {
             [3,0],[3,1],[3,2],
             [4,1]
           ] } ],
-          desc: '游弋在深海的幽灵，拥有极高的隐匿性。发射的集束鱼雷轨迹呈奇特的交叉状。', img: 'virginia.png', grid_width: 150 },
+          desc: '游弋在深海的幽灵，拥有极高的隐匿性，侦查无法选中之物', img: 'virginia.png', grid_width: 150 },
         { id: 'A_nasa', place: 'land', name: 'NASA总部', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],
           traits: '部署：20%概率召唤外星人', 
           summon: { target: 'A_alien', chance: 0.2 },
           stats: { armor: 0, pierce: 0, stealth: 0 },
           patterns: [],
-          desc: '表面上毫无防备的航天机构。有传言说，他们秘密联系了外星势力…', img: 'nasa_hq.png', grid_width: 150 },
+          desc: '牢美的NASA真的太厉害了，竟然把我给探测出来了！', img: 'nasa_hq.png', grid_width: 150 },
         { id: 'A_alien', place: 'both', name: '骑着好奇号的外星人', shape: [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],
           traits: '重甲IV', stats: { armor: 4, pierce: 0, stealth: 0 },
           patterns: [ { name: '死光射线', type: 'attack', w: 6, h: 6, shape: [
