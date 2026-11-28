@@ -697,10 +697,26 @@ function buildAttackGhostEl(pat) {
 function rotateDragPattern() {
     if (!dragState) return;
     const cur = dragState.patCur;
+    
+    let newShape = null;
+    // 如果有自定义形状，进行二维坐标顺时针旋转 90 度
+    if (cur.shape && Array.isArray(cur.shape)) {
+        let maxR = 0;
+        cur.shape.forEach(([r, c]) => maxR = Math.max(maxR, r));
+        const oldH = maxR + 1; // 获取原形状的实际高度
+        
+        // 核心旋转公式：(r, c) -> (c, 高度-1-r)
+        newShape = cur.shape.map(([r, c]) => [c, oldH - 1 - r]);
+        newShape.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    }
+
+    // 交换宽高，并更新形状
     dragState.patCur = {
         name: cur.name, type: cur.type,
         w: cur.h, h: cur.w,
+        shape: newShape || cur.shape
     };
+    
     if (dragState.ghost) dragState.ghost.remove();
     dragState.ghost = buildAttackGhostEl(dragState.patCur);
     document.body.appendChild(dragState.ghost);
@@ -713,7 +729,7 @@ function startAttackDrag(e, gameInstance, me, obj, pat, patIdx) {
     dragState = {
         gameInstance, me, obj,
         patOrig: pat, patCur: { name: pat.name, type: pat.type,
-            w: pat.w, h: pat.h },
+            w: pat.w, h: pat.h, shape: pat.shape }, // 👈 加上 shape: pat.shape
         patIdx, ghost: null, moved: false, rotFired: false,
         x0: e.clientX, y0: e.clientY,
     };
@@ -779,7 +795,8 @@ function renderAttackCells(e) {
     const pat = ds.patCur;
     const AB = (typeof A_BOARD !== 'undefined' ? A_BOARD : 20);
     const pCells = getPatternCells(pat);
-    
+    let onBoard = false;   // 鼠标是否在某块敌板内
+
     for (const b of (g2.hs && g2.hs.boards) || []) {
         if (!b.P || !b.P.alive || b.P === me || !b.cv) continue;
         const rc = b.cv.getBoundingClientRect();
@@ -810,12 +827,15 @@ function renderAttackCells(e) {
             document.body.appendChild(d);
             ds.cells.push(d);
         }
-        /* 记录预览的绝对目标格与中心格: 松手时直接使用,
+        /* 记录预览的绝对目标格 + 中心格 + 方向(patCur): 松手时直接使用,
          * 保证打击与动画(炮弹/雷达)都与白框完全同步 */
         ds.lastTargets = { P: b.P, cells: hitCells,
-                           centerR, centerC };
+                           centerR, centerC, pat: ds.patCur };
+        onBoard = true;
         break;
     }
+    /* 移出所有海图: 预览白格消失, 上一次的落点作废 */
+    if (!onBoard) ds.lastTargets = null;
 }
 
 function dropAttack(e) {
@@ -844,9 +864,19 @@ function dropAttack(e) {
      * 鼠标已移出海图/无预览时才回退到按松手坐标计算 */
     const lt = dragState.lastTargets;
     if (lt && lt.cells && lt.cells.length) {
-        /* startR/startC 传预览中心格: 雷达等以起点格为中心的动画也同步 */
+        /* 松手必须仍在预览的那块海图范围内(白框有效)才释放;
+         * 移出海图后松手 = 取消攻击, 不结算 */
+        const hb = (gameInstance.hs && gameInstance.hs.boards)
+            .find(q => q.P === lt.P);
+        const rc = hb && hb.cv && hb.cv.getBoundingClientRect();
+        if (!rc || e.clientX < rc.left || e.clientX > rc.right
+            || e.clientY < rc.top || e.clientY > rc.bottom) {
+            dragState = null; return;
+        }
+        /* startR/startC 传预览中心格 + 预览方向的图案:
+         * 雷达等以起点格为中心的动画也同步 */
         executeAreaAttack(gameInstance, me, lt.P, lt.centerR, lt.centerC,
-            patCur, obj, lt.cells);
+            lt.pat || patCur, obj, lt.cells);
         me._usedPatterns.add(obj.key + '_' + patIdx);
         if (!me._usedCols) me._usedCols = new Set();
         me._usedCols.add(obj.key);
@@ -1003,9 +1033,18 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj, cellsO
     gameInstance.busy = true;
 
     const targets = [];
+    /* 动画对齐参数: 默认起点+图案; 预览覆盖时反推等效白框矩形
+     * (左上角=预览格最小行/列, 尺寸=覆盖范围) —— 雷达等以
+     * "左上角+宽高"为参的动画据此与白框完全重合 */
+    let animR = startR, animC = startC, animPat = pat;
     if (cellsOverride && cellsOverride.length) {
-        /* 预览同步: 松手直接使用预览白框的绝对目标格(所见即所得) */
         for (const c of cellsOverride) targets.push(c);
+        const rs = cellsOverride.map(c => c[0]);
+        const cs = cellsOverride.map(c => c[1]);
+        const mnR = Math.min(...rs), mnC = Math.min(...cs);
+        animR = mnR; animC = mnC;
+        animPat = { name: pat.name, type: pat.type,
+            w: Math.max(...cs) - mnC + 1, h: Math.max(...rs) - mnR + 1 };
     } else {
     const pCells = getPatternCells(pat);
     let minR = Math.min(...pCells.map(p => p[0])), maxR = Math.max(...pCells.map(p => p[0]));
@@ -1116,7 +1155,7 @@ function executeAreaAttack(gameInstance, me, P, startR, startC, pat, obj, cellsO
             gameInstance._hsDrawAll();
             finish();
         };
-        if (hcv) playRadarAnim(hcv, startR, startC, pat, apply);
+        if (hcv) playRadarAnim(hcv, animR, animC, animPat, apply);
         else apply();
         return;
     }
