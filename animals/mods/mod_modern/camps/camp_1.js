@@ -56,7 +56,7 @@ window.ModModern.registerCamp('A', {
                       { name: '2x4伤害', type: 'attack', w: 4, h: 2 } ],
           desc: '搭载转管机炮与空对地飞弹的飞行坦克杀手。', img: 'a10.png' ,grid_width:150},
         { id: 'A_virginia', place: 'sea', name: '弗吉尼亚级潜艇', shape: [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2],[1,3]],
-          traits: '隐身VII', stats: { armor: 0, pierce: 0, stealth: 7 },
+          traits: '隐身VIII', stats: { armor: 0, pierce: 0, stealth: 7 },
           patterns: [ { name: '交叉鱼雷阵', type: 'attack', w: 3, h: 5, shape: [
             [0,1],
             [1,0],[1,1],[1,2],
