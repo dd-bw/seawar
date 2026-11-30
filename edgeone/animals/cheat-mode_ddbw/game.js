@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-153c';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-154c';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -387,6 +387,7 @@ async function _modsHotApply(order) {
 }
 
 function transformCells(base, rot, mirror) {
+  if (!base || !base.length) return [];   // 定义缺失(如旧局残留 key): 不崩, 画不出就不画
   let pts = base.map(([r, c]) => (mirror ? [r, -c] : [r, c]));
   for (let i = 0; i < rot; i++) pts = pts.map(([r, c]) => [c, -r]);
   const mR = Math.min(...pts.map(p => p[0]));
@@ -1986,7 +1987,7 @@ class Game {
     const base = def ? def.cells : null;
     const cells = transformCells(base, rot, mirror);
     if (alpha != null) ctx.globalAlpha = alpha;
-    if (im && im.complete && im.naturalWidth) {
+    if (im && im.complete && im.naturalWidth && def) {
       // 整图仿射(按图像自身网格归一化): 不撕裂不裁切
       const def = OBJECTS.find(d => d.key === key);
       drawOriented(ctx, def, rot, mirror, im, CELL, c0, r0);
@@ -1997,13 +1998,15 @@ class Game {
       for (const [dr, dc] of cells)
         ctx.fillRect((c0 + dc) * CELL + 2, (r0 + dr) * CELL + 2,
                      CELL - 4, CELL - 4);
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold ' + Math.round(CELL * 0.6) + 'px sans-serif';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const nm = (def && def.name) || key;
-      ctx.fillText(nm.charAt(0), (c0 + cells[0][1]) * CELL + CELL / 2,
-        (r0 + cells[0][0]) * CELL + CELL / 2);
-      ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+      if (cells.length) {   // 定义缺失时 cells 为空: 只画不出, 不崩
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold ' + Math.round(CELL * 0.6) + 'px sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const nm = (def && def.name) || key;
+        ctx.fillText(nm.charAt(0), (c0 + cells[0][1]) * CELL + CELL / 2,
+          (r0 + cells[0][0]) * CELL + CELL / 2);
+        ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+      }
     }
     if (alpha != null) ctx.globalAlpha = 1;
   }
