@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const GAME_VER = 'v2026.11.01-154';   // 构建标签: 控制台/标签页可见, 核对部署版本
+const GAME_VER = 'v2026.11.01-155';   // 构建标签: 控制台/标签页可见, 核对部署版本
 if (typeof window !== 'undefined')
   console.log('[animals] game.js ' + GAME_VER);
 
@@ -2314,6 +2314,7 @@ class Game {
     if (!this._dockIcons) return;
     this._dockIcons.forEach((cv, i) => {
       const d = OBJECTS[i];
+      if (!d) return;   // 坞图标与 OBJECTS 数量不同步(重建时序): 跳过越界图标
       const ctx = cv.getContext('2d');
       ctx.clearRect(0, 0, cv.width, cv.height);
       const o = this.myObjs.find(x => x.key === d.key);
